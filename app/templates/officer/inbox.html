@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+
+{% block title %}Exceptions Inbox - AICTE Scrutiny Officer{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Exceptions inbox</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Scrutiny Exceptions Inbox</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Review admissions requiring regulatory verification. Filter by exception category below:
+</p>
+
+<!-- Type Tabs / Filter Badges -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Total Open Cases</div>
+    <div class="card-value">{{ counts.total }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Cross-College Duplicates</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ counts.duplicate }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Over Approved Limit</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ counts.excess }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Provisional Expired</div>
+    <div class="card-value" style="color: var(--status-waiting-text);">{{ counts.expired }}</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 1.5rem;">
+  <a href="/officer/inbox" class="btn {% if not current_filter %}btn-primary{% else %}btn-secondary{% endif %}">All Cases ({{ counts.total }})</a>
+  <a href="/officer/inbox?filter=duplicate" class="btn {% if current_filter == 'duplicate' %}btn-primary{% else %}btn-secondary{% endif %}">Duplicates ({{ counts.duplicate }})</a>
+  <a href="/officer/inbox?filter=excess" class="btn {% if current_filter == 'excess' %}btn-primary{% else %}btn-secondary{% endif %}">Over Limit ({{ counts.excess }})</a>
+  <a href="/officer/inbox?filter=expired" class="btn {% if current_filter == 'expired' %}btn-primary{% else %}btn-secondary{% endif %}">Expired ({{ counts.expired }})</a>
+</div>
+
+{% if cases | length == 0 %}
+  <div class="alert alert-success">
+    <strong>Inbox Clear:</strong> No pending scrutiny exceptions match this filter.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Case Ref</th>
+        <th scope="col">Institution</th>
+        <th scope="col">Student Name</th>
+        <th scope="col">Reason</th>
+        <th scope="col">Opened Date</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in cases %}
+        <tr>
+          <td><strong>{{ c.reference_no }}</strong></td>
+          <td>{{ c.inst_name }}</td>
+          <td>{{ c.full_name }}</td>
+          <td><span style="color: var(--status-action-text); font-weight: 600;">{{ c.reason_text }}</span></td>
+          <td>{{ c.opened_at[:10] }}</td>
+          <td>
+            <a href="/officer/case/{{ c.id }}" style="color: var(--navy); font-weight: bold; text-decoration: none;">Review case</a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block title %}My Institution - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>My institution</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>{{ inst.name }}</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  AICTE Permanent ID: <strong>{{ inst.aicte_code }}</strong> | State: <strong>{{ inst.state }}</strong> ({{ inst.region }} Region) | Academic Year: <strong>{{ academic_year }}</strong>
+</p>
+
+<!-- Submission Status Line -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Submission Status</div>
+    <div class="card-value" style="font-size: 1.35rem;">
+      {% if overall_status == 'complete' %}
+        <span class="status-badge status-cleared">Complete for this year</span>
+      {% elif overall_status == 'needs_action' %}
+        <span class="status-badge status-action">Needs action ({{ exception_count }} exceptions)</span>
+      {% else %}
+        <span class="status-badge status-waiting">Not submitted yet</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Total Admitted Records</div>
+    <div class="card-value">{{ total_admitted }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Approved Programs</div>
+    <div class="card-value">{{ programs | length }}</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 2.5rem;">
+  <a href="/institution/upload" class="btn btn-primary">Upload admissions</a>
+  {% if latest_batch_id %}
+    <a href="/institution/results/{{ latest_batch_id }}" class="btn btn-secondary">View latest results</a>
+  {% endif %}
+  <a href="/institution/programs" class="btn btn-secondary">Review approved programs</a>
+</div>
+
+<h2>Academic Programs & Capacity (Academic Year {{ academic_year }})</h2>
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">Program Name</th>
+      <th scope="col">Level</th>
+      <th scope="col">Approved Intake</th>
+      <th scope="col">Admitted on Record</th>
+      <th scope="col">Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in programs %}
+      <tr>
+        <td><strong>{{ p.name }}</strong></td>
+        <td>{{ p.level | default('Under Graduate') }}</td>
+        <td>{{ p.approved_intake }}</td>
+        <td>{{ p.admitted_count }}</td>
+        <td>
+          {% if p.admitted_count > p.approved_intake %}
+            <span class="status-badge status-action">Over limit (+{{ p.admitted_count - p.approved_intake }})</span>
+          {% elif p.admitted_count > 0 %}
+            <span class="status-badge status-cleared">Within limit</span>
+          {% else %}
+            <span class="status-badge status-waiting">No records</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

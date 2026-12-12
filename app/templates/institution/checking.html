@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}Checking Records - Student Admission Verification Portal{% endblock %}
+
+{% block head_extra %}
+<meta http-equiv="refresh" content="2">
+{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Checking records</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div id="checking-status-container"
+     data-status-url="/institution/batch-status/{{ batch.id }}"
+     data-results-url="/institution/results/{{ batch.id }}"
+     style="max-width: 650px; border: 1px solid var(--border-color); padding: 2rem; background: #ffffff;">
+
+  <h1>Checking your records</h1>
+
+  <p style="font-size: 1.1rem; color: #1f2937; margin-bottom: 1rem;">
+    This usually takes under a minute. The system is verifying intake capacity, student identifiers, and category allocations.
+  </p>
+
+  <div style="background-color: #f3f4f6; border-radius: 2px; overflow: hidden; height: 18px; margin-bottom: 1rem; border: 1px solid var(--border-color);">
+    <div id="progress-bar-fill" style="background-color: var(--navy); height: 100%; width: {{ batch.progress_pct }}%; transition: width 0.3s;"></div>
+  </div>
+
+  <p style="font-size: 0.9375rem; color: var(--text-muted); margin-bottom: 1.5rem;">
+    Validation progress: <strong id="progress-text">{{ batch.progress_pct }}%</strong> | File: <strong>{{ batch.filename }}</strong>
+  </p>
+
+  <noscript>
+    <div class="alert alert-info" style="margin-bottom: 1rem;">
+      JavaScript is disabled in your browser. This page refreshes automatically every two seconds.
+    </div>
+  </noscript>
+
+  <p>
+    <a href="/institution/checking/{{ batch.id }}" class="btn btn-secondary">Refresh status now</a>
+  </p>
+</div>
+{% endblock %}

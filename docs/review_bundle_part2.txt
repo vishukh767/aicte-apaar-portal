@@ -1,0 +1,2114 @@
+=== app/routes/auth_routes.py ===
+import secrets
+from fastapi import APIRouter, Request, Form, Response, Depends
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from app.auth import (
+    get_current_user,
+    verify_password,
+    create_session_cookie,
+    generate_csrf_token,
+    validate_csrf_token,
+    seed_demo_accounts
+)
+from app.config import SESSION_COOKIE_NAME
+from app.database import get_db_connection
+from app.templating import render_template
+
+router = APIRouter()
+
+
+@router.get("/auth/sign-in", response_class=HTMLResponse)
+async def sign_in_page(request: Request):
+    user = get_current_user(request)
+    if user:
+        if user["role"] == "institution":
+            return RedirectResponse("/institution/my-institution", status_code=303)
+        elif user["role"] == "officer":
+            return RedirectResponse("/officer/inbox", status_code=303)
+        elif user["role"] == "director":
+            return RedirectResponse("/director/overview", status_code=303)
+
+    session_id = secrets.token_hex(16)
+    csrf_token = generate_csrf_token(session_id)
+    response = render_template(
+        request,
+        "sign_in.html",
+        {
+            "user": None,
+            "csrf_token": csrf_token,
+            "current_lang": request.query_params.get("lang", "en"),
+            "nav_active": "sign-in"
+        }
+    )
+    response.set_cookie("csrf_sid", session_id, httponly=True, samesite="lax")
+    return response
+
+
+@router.post("/auth/sign-in", response_class=HTMLResponse)
+async def process_sign_in(
+    request: Request,
+    response: Response,
+    email: str = Form(...),
+    password: str = Form(...),
+    csrf_token: str = Form(...)
+):
+    session_id = request.cookies.get("csrf_sid", "")
+    if not validate_csrf_token(csrf_token, session_id):
+        new_sid = secrets.token_hex(16)
+        resp = render_template(
+            request,
+            "sign_in.html",
+            {
+                "user": None,
+                "csrf_token": generate_csrf_token(new_sid),
+                "error_message": "Security verification failed. Please try again.",
+                "submitted_email": email,
+                "current_lang": "en"
+            },
+            status_code=400
+        )
+        resp.set_cookie("csrf_sid", new_sid, httponly=True, samesite="lax")
+        return resp
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT id, email, name, role, institution_id, pw_hash FROM users WHERE email = ?",
+            (email.strip().lower(),)
+        ).fetchone()
+
+        if not row or not verify_password(password, row["pw_hash"]):
+            new_sid = secrets.token_hex(16)
+            resp = render_template(
+                request,
+                "sign_in.html",
+                {
+                    "user": None,
+                    "csrf_token": generate_csrf_token(new_sid),
+                    "error_message": "Invalid official email address or password.",
+                    "submitted_email": email,
+                    "current_lang": "en"
+                },
+                status_code=401
+            )
+            resp.set_cookie("csrf_sid", new_sid, httponly=True, samesite="lax")
+            return resp
+
+        # Session authenticated
+        session_data = {
+            "user_id": row["id"],
+            "role": row["role"],
+            "email": row["email"],
+            "name": row["name"],
+            "institution_id": row["institution_id"]
+        }
+        signed_cookie = create_session_cookie(session_data)
+
+        target_url = "/institution/my-institution"
+        if row["role"] == "officer":
+            target_url = "/officer/inbox"
+        elif row["role"] == "director":
+            target_url = "/director/overview"
+
+        redirect_resp = RedirectResponse(target_url, status_code=303)
+        redirect_resp.set_cookie(SESSION_COOKIE_NAME, signed_cookie, httponly=True, samesite="lax")
+        redirect_resp.delete_cookie("csrf_sid")
+        return redirect_resp
+    finally:
+        conn.close()
+
+
+@router.get("/auth/sign-out")
+async def sign_out():
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE_NAME)
+    resp.delete_cookie("csrf_sid")
+    return resp
+
+
+@router.get("/demo", response_class=HTMLResponse)
+async def demo_accounts_page(request: Request):
+    seed_demo_accounts()
+    user = get_current_user(request)
+    session_id = secrets.token_hex(16)
+    csrf_token = generate_csrf_token(session_id)
+
+    response = render_template(
+        request,
+        "demo.html",
+        {
+            "user": user,
+            "csrf_token": csrf_token,
+            "current_lang": request.query_params.get("lang", "en"),
+            "nav_active": "demo"
+        }
+    )
+    response.set_cookie("csrf_sid", session_id, httponly=True, samesite="lax")
+    return response
+
+
+@router.post("/demo/switch-role")
+async def demo_switch_role(request: Request, role: str = Form(...), csrf_token: str = Form(...)):
+    session_id = request.cookies.get("csrf_sid", "")
+    if not validate_csrf_token(csrf_token, session_id):
+        return RedirectResponse("/demo", status_code=303)
+
+    seed_demo_accounts()
+    email_map = {
+        "institution": ("institution@demo.aicte.gov.in", "/institution/my-institution"),
+        "officer": ("officer@demo.aicte.gov.in", "/officer/inbox"),
+        "director": ("director@demo.aicte.gov.in", "/director/overview")
+    }
+
+    if role not in email_map:
+        return RedirectResponse("/demo", status_code=303)
+
+    email, target_url = email_map[role]
+    conn = get_db_connection()
+    try:
+        row = conn.execute("SELECT id, email, name, role, institution_id FROM users WHERE email = ?", (email,)).fetchone()
+        if not row:
+            return RedirectResponse("/demo", status_code=303)
+
+        session_data = {
+            "user_id": row["id"],
+            "role": row["role"],
+            "email": row["email"],
+            "name": row["name"],
+            "institution_id": row["institution_id"]
+        }
+        signed_cookie = create_session_cookie(session_data)
+        redirect_resp = RedirectResponse(target_url, status_code=303)
+        redirect_resp.set_cookie(SESSION_COOKIE_NAME, signed_cookie, httponly=True, samesite="lax")
+        return redirect_resp
+    finally:
+        conn.close()
+
+
+=== app/routes/institution_routes.py ===
+import csv
+import io
+import secrets
+from fastapi import APIRouter, Request, Depends, UploadFile, File, Form, HTTPException
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, JSONResponse
+
+from app.auth import require_role, get_institution_scope, generate_csrf_token, validate_csrf_token
+from app.config import ACADEMIC_YEAR
+from app.database import get_db_connection
+from app.templating import render_template
+from app.ingestion import generate_template_csv, check_file_structure, create_batch
+from app.worker import enqueue_validation
+from app.crypto_apaar import mask_apaar_display, tokenize_apaar
+from app.catalog import get_reason_display
+from app.audit import log_audit_event
+
+router = APIRouter(prefix="/institution", dependencies=[Depends(require_role(["institution"]))])
+
+
+@router.get("/my-institution", response_class=HTMLResponse)
+async def institution_home(request: Request, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        inst = conn.execute("SELECT * FROM institutions WHERE id = ?", (inst_id,)).fetchone()
+        programs = conn.execute(
+            """SELECT p.*, (SELECT COUNT(*) FROM students s WHERE s.program_id = p.id AND s.superseded = 0) AS admitted_count
+               FROM programs p WHERE p.institution_id = ? AND p.academic_year = ? ORDER BY p.name ASC""",
+            (inst_id, ACADEMIC_YEAR)
+        ).fetchall()
+        latest = conn.execute(
+            "SELECT * FROM batches WHERE institution_id = ? AND academic_year = ? ORDER BY version DESC LIMIT 1",
+            (inst_id, ACADEMIC_YEAR)
+        ).fetchone()
+        exc_count, total = 0, 0
+        if latest:
+            total = conn.execute("SELECT COUNT(*) FROM students WHERE institution_id = ? AND superseded = 0", (inst_id,)).fetchone()[0]
+            exc_count = conn.execute("SELECT COUNT(*) FROM students WHERE institution_id = ? AND superseded = 0 AND status LIKE 'exception_%'", (inst_id,)).fetchone()[0]
+        status = "needs_action" if exc_count > 0 else ("complete" if latest else "not_started")
+        return render_template(request, "institution/home.html", {
+            "user": user, "inst": inst, "programs": programs, "academic_year": ACADEMIC_YEAR,
+            "overall_status": status, "exception_count": exc_count, "total_admitted": total,
+            "latest_batch_id": latest["id"] if latest else None, "nav_active": "my-institution"
+        })
+    finally:
+        conn.close()
+
+
+@router.get("/programs", response_class=HTMLResponse)
+async def view_programs(request: Request, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        inst = conn.execute("SELECT * FROM institutions WHERE id = ?", (inst_id,)).fetchone()
+        programs = conn.execute("SELECT * FROM programs WHERE institution_id = ? AND academic_year = ? ORDER BY name ASC", (inst_id, ACADEMIC_YEAR)).fetchall()
+        return render_template(request, "institution/programs.html", {
+            "user": user, "inst": inst, "programs": programs, "academic_year": ACADEMIC_YEAR, "nav_active": "programs"
+        })
+    finally:
+        conn.close()
+
+
+@router.get("/template")
+async def download_template():
+    return Response(
+        content=generate_template_csv(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="aicte_admissions_template.csv"'}
+    )
+
+
+@router.get("/upload", response_class=HTMLResponse)
+async def upload_form(request: Request, user: dict = Depends(require_role(["institution"]))):
+    session_id = secrets.token_hex(16)
+    resp = render_template(request, "institution/upload.html", {
+        "user": user, "academic_year": ACADEMIC_YEAR, "csrf_token": generate_csrf_token(session_id), "nav_active": "upload"
+    })
+    resp.set_cookie("csrf_sid", session_id, httponly=True, samesite="lax")
+    return resp
+
+
+@router.post("/upload", response_class=HTMLResponse)
+async def handle_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    csrf_token: str = Form(...),
+    user: dict = Depends(require_role(["institution"]))
+):
+    inst_id = get_institution_scope(user)
+    session_id = request.cookies.get("csrf_sid", "")
+    if not validate_csrf_token(csrf_token, session_id):
+        raise HTTPException(status_code=400, detail="Security validation failed.")
+
+    content = await file.read()
+    structure = check_file_structure(content)
+    if not structure["valid"]:
+        new_sid = secrets.token_hex(16)
+        resp = render_template(request, "institution/upload.html", {
+            "user": user, "academic_year": ACADEMIC_YEAR, "csrf_token": generate_csrf_token(new_sid),
+            "error_message": f"Row {structure['row']}, Column '{structure['column']}': {structure['reason']}",
+            "nav_active": "upload"
+        }, status_code=400)
+        resp.set_cookie("csrf_sid", new_sid, httponly=True, samesite="lax")
+        return resp
+
+    batch_id, version, path = create_batch(inst_id, file.filename, content, user["id"])
+    log_audit_event(user["id"], "upload_batch", "batch", batch_id, f"Uploaded {file.filename} (v{version})")
+    enqueue_validation(batch_id)
+    return RedirectResponse(f"/institution/checking/{batch_id}", status_code=303)
+
+
+@router.get("/checking/{batch_id}", response_class=HTMLResponse)
+async def checking_page(batch_id: str, request: Request, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        batch = conn.execute("SELECT * FROM batches WHERE id = ? AND institution_id = ?", (batch_id, inst_id)).fetchone()
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found.")
+        if batch["state"] in ("validated", "complete", "file_rejected"):
+            return RedirectResponse(f"/institution/results/{batch_id}", status_code=303)
+        return render_template(request, "institution/checking.html", {"user": user, "batch": batch, "nav_active": "upload"})
+    finally:
+        conn.close()
+
+
+@router.get("/batch-status/{batch_id}")
+async def get_batch_progress(batch_id: str, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        batch = conn.execute("SELECT state, progress_pct FROM batches WHERE id = ? AND institution_id = ?", (batch_id, inst_id)).fetchone()
+        if not batch:
+            raise HTTPException(status_code=404)
+        return JSONResponse({"state": batch["state"], "progress_pct": batch["progress_pct"]})
+    finally:
+        conn.close()
+
+
+@router.get("/results/{batch_id}", response_class=HTMLResponse)
+async def results_page(batch_id: str, request: Request, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        batch = conn.execute("SELECT * FROM batches WHERE id = ? AND institution_id = ?", (batch_id, inst_id)).fetchone()
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch record not found.")
+
+        students = conn.execute(
+            """SELECT s.*, p.name AS prog_name FROM students s LEFT JOIN programs p ON s.program_id = p.id
+               WHERE s.batch_id = ? ORDER BY s.admission_date ASC, s.full_name ASC""",
+            (batch_id,)
+        ).fetchall()
+
+        total = len(students)
+        accepted = sum(1 for s in students if s["status"] in ("valid", "cleared_by_officer"))
+        needs_action = sum(1 for s in students if s["status"].startswith("exception_"))
+        provisional = sum(1 for s in students if s["status"] == "provisional")
+
+        exceptions = []
+        for s in students:
+            if s["status"].startswith("exception_") or s["status"] == "provisional":
+                msg, what = get_reason_display(s["reason_code"])
+                exceptions.append({
+                    "id": s["id"], "full_name": s["full_name"], "apaar_display": mask_apaar_display(s["apaar_last4"]),
+                    "program_name": s["prog_name"] or "Unassigned", "admission_date": s["admission_date"],
+                    "reason_text": msg, "what_to_do": what
+                })
+
+        counts = {"total": total, "accepted": accepted, "needs_action": needs_action, "provisional": provisional}
+        return render_template(request, "institution/results.html", {
+            "user": user, "batch": batch, "counts": counts, "exceptions": exceptions, "nav_active": "upload"
+        })
+    finally:
+        conn.close()
+
+
+@router.get("/download-exceptions/{batch_id}")
+async def download_exceptions(batch_id: str, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        rows = conn.execute(
+            """SELECT s.full_name, s.apaar_last4, p.name AS program_name, s.quota_type, s.admission_date, s.reason_code
+               FROM students s LEFT JOIN programs p ON s.program_id = p.id
+               WHERE s.batch_id = ? AND s.institution_id = ? AND (s.status LIKE 'exception_%' OR s.status = 'provisional')""",
+            (batch_id, inst_id)
+        ).fetchall()
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["Student Name", "Masked APAAR", "Program", "Quota", "Admission Date", "Reason", "Action Required"])
+        for r in rows:
+            msg, what = get_reason_display(r["reason_code"])
+            writer.writerow([r["full_name"], mask_apaar_display(r["apaar_last4"]), r["program_name"], r["quota_type"], r["admission_date"], msg, what])
+
+        return Response(content=output.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="exceptions_batch_{batch_id}.csv"'})
+    finally:
+        conn.close()
+
+
+@router.get("/student/{student_id}/edit", response_class=HTMLResponse)
+async def edit_student_form(student_id: str, request: Request, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        student = conn.execute("SELECT * FROM students WHERE id = ? AND institution_id = ?", (student_id, inst_id)).fetchone()
+        if not student:
+            raise HTTPException(status_code=404, detail="Student record not found.")
+
+        programs = conn.execute("SELECT * FROM programs WHERE institution_id = ?", (inst_id,)).fetchall()
+        msg, what = get_reason_display(student["reason_code"])
+        student_dict = dict(student)
+        student_dict.update({"apaar_display": mask_apaar_display(student["apaar_last4"]), "reason_text": msg, "what_to_do": what})
+
+        session_id = secrets.token_hex(16)
+        resp = render_template(request, "institution/edit_record.html", {
+            "user": user, "student": student_dict, "programs": programs, "csrf_token": generate_csrf_token(session_id), "nav_active": "upload"
+        })
+        resp.set_cookie("csrf_sid", session_id, httponly=True, samesite="lax")
+        return resp
+    finally:
+        conn.close()
+
+
+@router.post("/student/{student_id}/edit")
+async def save_edited_student(
+    student_id: str,
+    request: Request,
+    full_name: str = Form(...),
+    apaar_id: str = Form(""),
+    program_id: str = Form(...),
+    quota_type: str = Form(...),
+    admission_date: str = Form(...),
+    csrf_token: str = Form(...),
+    user: dict = Depends(require_role(["institution"]))
+):
+    inst_id = get_institution_scope(user)
+    if not validate_csrf_token(csrf_token, request.cookies.get("csrf_sid", "")):
+        raise HTTPException(status_code=400, detail="Security validation failed.")
+
+    conn = get_db_connection()
+    try:
+        student = conn.execute("SELECT * FROM students WHERE id = ? AND institution_id = ?", (student_id, inst_id)).fetchone()
+        if not student:
+            raise HTTPException(status_code=404)
+
+        apaar_hmac, apaar_last4 = tokenize_apaar(apaar_id) if apaar_id.strip() else (student["apaar_hmac"], student["apaar_last4"])
+        conn.execute(
+            """UPDATE students SET full_name = ?, apaar_hmac = ?, apaar_last4 = ?, program_id = ?, quota_type = ?, admission_date = ?
+               WHERE id = ? AND institution_id = ?""",
+            (full_name.strip(), apaar_hmac, apaar_last4, program_id, quota_type, admission_date.strip(), student_id, inst_id)
+        )
+        conn.commit()
+        return RedirectResponse(f"/institution/results/{student['batch_id']}", status_code=303)
+    finally:
+        conn.close()
+
+
+@router.get("/history", response_class=HTMLResponse)
+async def submission_history(request: Request, user: dict = Depends(require_role(["institution"]))):
+    inst_id = get_institution_scope(user)
+    conn = get_db_connection()
+    try:
+        batches = conn.execute("SELECT * FROM batches WHERE institution_id = ? ORDER BY version DESC", (inst_id,)).fetchall()
+        return render_template(request, "institution/history.html", {
+            "user": user, "batches": batches, "academic_year": ACADEMIC_YEAR, "nav_active": "history"
+        })
+    finally:
+        conn.close()
+
+
+=== app/routes/officer_routes.py ===
+import secrets
+from fastapi import APIRouter, Request, Depends, Form, HTTPException, status
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from app.auth import require_role, generate_csrf_token, validate_csrf_token
+from app.database import get_db_connection
+from app.templating import render_template
+from app.crypto_apaar import mask_apaar_display
+from app.catalog import get_reason_display
+from app.rules import get_rule_source_display
+from app.audit import log_audit_event
+
+router = APIRouter(prefix="/officer", dependencies=[Depends(require_role(["officer"]))])
+
+
+@router.get("/inbox", response_class=HTMLResponse)
+async def officer_inbox(request: Request, user: dict = Depends(require_role(["officer"]))):
+    current_filter = request.query_params.get("filter", "")
+    conn = get_db_connection()
+    try:
+        # Aggregate counts of open cases
+        total_open = conn.execute("SELECT COUNT(*) FROM cases WHERE state = 'open'").fetchone()[0]
+        dup_open = conn.execute("SELECT COUNT(*) FROM cases WHERE state = 'open' AND case_type LIKE '%duplicate%'").fetchone()[0]
+        over_open = conn.execute("SELECT COUNT(*) FROM cases WHERE state = 'open' AND case_type LIKE '%over_limit%'").fetchone()[0]
+        exp_open = conn.execute("SELECT COUNT(*) FROM cases WHERE state = 'open' AND case_type LIKE '%expired%'").fetchone()[0]
+        counts = {"total": total_open, "duplicate": dup_open, "excess": over_open, "expired": exp_open}
+
+        query = """
+            SELECT c.id, c.reference_no, c.case_type, c.opened_at,
+                   s.full_name, s.apaar_last4, s.admission_date,
+                   i.name AS inst_name
+            FROM cases c
+            JOIN students s ON c.student_id = s.id
+            JOIN institutions i ON s.institution_id = i.id
+            WHERE c.state = 'open'
+        """
+        params = []
+        if current_filter == "duplicate":
+            query += " AND c.case_type LIKE '%duplicate%'"
+        elif current_filter == "excess":
+            query += " AND c.case_type LIKE '%over_limit%'"
+        elif current_filter == "expired":
+            query += " AND c.case_type LIKE '%expired%'"
+
+        query += " ORDER BY c.opened_at ASC LIMIT 100"
+        rows = conn.execute(query, params).fetchall()
+
+        cases = []
+        for r in rows:
+            msg, what = get_reason_display(r["case_type"])
+            cases.append({
+                "id": r["id"],
+                "reference_no": r["reference_no"],
+                "inst_name": r["inst_name"],
+                "full_name": r["full_name"],
+                "reason_text": msg,
+                "opened_at": r["opened_at"]
+            })
+
+        return render_template(
+            request,
+            "officer/inbox.html",
+            {"user": user, "cases": cases, "counts": counts, "current_filter": current_filter, "nav_active": "inbox"}
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/case/{case_id}", response_class=HTMLResponse)
+async def case_detail(case_id: str, request: Request, user: dict = Depends(require_role(["officer"]))):
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT c.*, s.full_name, s.apaar_last4, s.admission_date, s.quota_type, s.apaar_hmac,
+                   i.name AS inst_name, i.aicte_code AS inst_code,
+                   p.name AS prog_name
+            FROM cases c
+            JOIN students s ON c.student_id = s.id
+            JOIN institutions i ON s.institution_id = i.id
+            LEFT JOIN programs p ON s.program_id = p.id
+            WHERE c.id = ?
+            """,
+            (case_id,)
+        ).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Case not found.")
+
+        msg, what = get_reason_display(row["case_type"])
+        rule_source = get_rule_source_display(
+            "RULE_TOTAL_CAP" if "over_limit" in row["case_type"]
+            else "RULE_DUPLICATE_ACROSS" if "duplicate" in row["case_type"]
+            else "RULE_PROVISIONAL_EXPIRY"
+        )
+
+        case_data = dict(row)
+        case_data["apaar_display"] = mask_apaar_display(row["apaar_last4"])
+        case_data["reason_text"] = msg
+        case_data["what_to_do"] = what
+        case_data["rule_source"] = rule_source
+
+        # Query duplicate info for side-by-side presentation
+        dup_inst = None
+        if "duplicate" in row["case_type"]:
+            dup_row = conn.execute(
+                """
+                SELECT dl.other_student_id, os.admission_date, os.quota_type, oi.name, op.name as prog_name
+                FROM duplicate_links dl
+                JOIN students os ON dl.other_student_id = os.id
+                JOIN institutions oi ON os.institution_id = oi.id
+                LEFT JOIN programs op ON os.program_id = op.id
+                WHERE dl.student_id = ? AND dl.kind = 'other_institution'
+                LIMIT 1
+                """,
+                (row["student_id"],)
+            ).fetchone()
+            if dup_row:
+                dup_inst = dict(dup_row)
+
+        case_data["duplicate_inst"] = dup_inst
+
+        # Record audit event for viewing case
+        log_audit_event(user["id"], "view_case", "case", case_id)
+
+        session_id = secrets.token_hex(16)
+        csrf_token = generate_csrf_token(session_id)
+        resp = render_template(
+            request,
+            "officer/case_detail.html",
+            {"user": user, "case": case_data, "csrf_token": csrf_token, "nav_active": "inbox"}
+        )
+        resp.set_cookie("csrf_sid", session_id, httponly=True, samesite="lax")
+        return resp
+    finally:
+        conn.close()
+
+
+@router.post("/case/{case_id}/decide")
+async def record_case_decision(
+    case_id: str,
+    request: Request,
+    decision: str = Form(...),
+    note: str = Form(""),
+    csrf_token: str = Form(...),
+    user: dict = Depends(require_role(["officer"]))
+):
+    session_id = request.cookies.get("csrf_sid", "")
+    if not validate_csrf_token(csrf_token, session_id):
+        raise HTTPException(status_code=400, detail="Security verification failed.")
+
+    # Rule enforcement: accepting an exception STRICTLY requires a note
+    clean_note = note.strip()
+    if decision == "accept" and len(clean_note) == 0:
+        # Re-render with error message
+        conn = get_db_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT c.*, s.full_name, s.apaar_last4, s.admission_date, s.quota_type,
+                       i.name AS inst_name, i.aicte_code AS inst_code, p.name AS prog_name
+                FROM cases c
+                JOIN students s ON c.student_id = s.id
+                JOIN institutions i ON s.institution_id = i.id
+                LEFT JOIN programs p ON s.program_id = p.id
+                WHERE c.id = ?
+                """,
+                (case_id,)
+            ).fetchone()
+            case_data = dict(row)
+            case_data["apaar_display"] = mask_apaar_display(row["apaar_last4"])
+            case_data["reason_text"], case_data["what_to_do"] = get_reason_display(row["case_type"])
+            case_data["rule_source"] = "as configured"
+            case_data["duplicate_inst"] = None
+
+            new_sid = secrets.token_hex(16)
+            resp = render_template(
+                request,
+                "officer/case_detail.html",
+                {
+                    "user": user,
+                    "case": case_data,
+                    "csrf_token": generate_csrf_token(new_sid),
+                    "error_message": "Add a note to explain why this is accepted.",
+                    "nav_active": "inbox"
+                },
+                status_code=400
+            )
+            resp.set_cookie("csrf_sid", new_sid, httponly=True, samesite="lax")
+            return resp
+        finally:
+            conn.close()
+
+    conn = get_db_connection()
+    try:
+        case_row = conn.execute("SELECT student_id FROM cases WHERE id = ?", (case_id,)).fetchone()
+        if not case_row:
+            raise HTTPException(status_code=404)
+
+        # Insert decision record (DB CHECK will enforce note on accept as well)
+        conn.execute(
+            """
+            INSERT INTO case_decisions (case_id, officer_id, decision, note)
+            VALUES (?, ?, ?, ?)
+            """,
+            (case_id, user["id"], decision, clean_note if clean_note else None)
+        )
+
+        # Update case state and student status
+        if decision == "accept":
+            conn.execute("UPDATE cases SET state = 'accepted', closed_at = datetime('now') WHERE id = ?", (case_id,))
+            conn.execute("UPDATE students SET status = 'cleared_by_officer' WHERE id = ?", (case_row["student_id"],))
+        elif decision == "ask_institution":
+            conn.execute("UPDATE cases SET state = 'institution_action_requested' WHERE id = ?", (case_id,))
+        elif decision == "escalate":
+            conn.execute("UPDATE cases SET state = 'escalated' WHERE id = ?", (case_id,))
+
+        conn.commit()
+        log_audit_event(user["id"], "record_decision", "case", case_id, f"Decision: {decision}")
+        return RedirectResponse("/officer/inbox", status_code=303)
+    finally:
+        conn.close()
+
+
+@router.get("/decisions", response_class=HTMLResponse)
+async def decisions_history(request: Request, user: dict = Depends(require_role(["officer"]))):
+    conn = get_db_connection()
+    try:
+        decisions = conn.execute(
+            """
+            SELECT cd.*, c.reference_no, s.full_name AS student_name, i.name AS inst_name, u.name AS officer_name
+            FROM case_decisions cd
+            JOIN cases c ON cd.case_id = c.id
+            JOIN students s ON c.student_id = s.id
+            JOIN institutions i ON s.institution_id = i.id
+            JOIN users u ON cd.officer_id = u.id
+            ORDER BY cd.decided_at DESC LIMIT 100
+            """
+        ).fetchall()
+        return render_template(
+            request,
+            "officer/decisions.html",
+            {"user": user, "decisions": decisions, "nav_active": "decisions"}
+        )
+    finally:
+        conn.close()
+
+
+=== app/routes/director_routes.py ===
+from fastapi import APIRouter, Request, Depends, HTTPException
+from fastapi.responses import HTMLResponse
+
+from app.auth import require_role
+from app.config import ACADEMIC_YEAR
+from app.database import get_db_connection
+from app.templating import render_template
+
+router = APIRouter(prefix="/director", dependencies=[Depends(require_role(["director"]))])
+
+
+@router.get("/overview", response_class=HTMLResponse)
+async def director_overview(request: Request, user: dict = Depends(require_role(["director"]))):
+    conn = get_db_connection()
+    try:
+        # High-level aggregate metrics across all institutions
+        total_institutions = conn.execute("SELECT COUNT(*) FROM institutions").fetchone()[0]
+        submitted_institutions = conn.execute(
+            """
+            SELECT COUNT(DISTINCT institution_id)
+            FROM batches
+            WHERE academic_year = ? AND state IN ('validated', 'complete')
+            """,
+            (ACADEMIC_YEAR,)
+        ).fetchone()[0]
+
+        total_records = conn.execute(
+            """
+            SELECT COUNT(*) FROM students
+            WHERE superseded = 0
+            """
+        ).fetchone()[0]
+
+        total_exceptions = conn.execute(
+            """
+            SELECT COUNT(*) FROM students
+            WHERE superseded = 0 AND status LIKE 'exception_%'
+            """
+        ).fetchone()[0]
+
+        cleared_records = total_records - total_exceptions
+        share_cleared = round((cleared_records / total_records * 100), 1) if total_records > 0 else 100.0
+
+        aggregates = {
+            "total_institutions": total_institutions,
+            "institutions_submitted": submitted_institutions,
+            "total_records": total_records,
+            "total_exceptions": total_exceptions,
+            "share_cleared": share_cleared
+        }
+
+        # Aggregate counts grouped by state
+        state_data = conn.execute(
+            """
+            SELECT
+                i.state,
+                COUNT(DISTINCT i.id) AS total_insts,
+                COUNT(DISTINCT b.institution_id) AS submitted_insts,
+                COUNT(s.id) AS records_checked,
+                SUM(CASE WHEN s.status LIKE 'exception_%' THEN 1 ELSE 0 END) AS exceptions
+            FROM institutions i
+            LEFT JOIN batches b ON i.id = b.institution_id AND b.academic_year = ? AND b.state IN ('validated', 'complete')
+            LEFT JOIN students s ON i.id = s.institution_id AND s.superseded = 0
+            GROUP BY i.state
+            ORDER BY i.state ASC
+            """,
+            (ACADEMIC_YEAR,)
+        ).fetchall()
+
+        state_rows = []
+        for r in state_data:
+            rec_cnt = r["records_checked"] or 0
+            exc_cnt = r["exceptions"] or 0
+            share = round(((rec_cnt - exc_cnt) / rec_cnt * 100), 1) if rec_cnt > 0 else 100.0
+            state_rows.append({
+                "state": r["state"],
+                "total_insts": r["total_insts"],
+                "submitted_insts": r["submitted_insts"],
+                "records_checked": rec_cnt,
+                "exceptions": exc_cnt,
+                "share_cleared": share
+            })
+
+        return render_template(
+            request,
+            "director/overview.html",
+            {
+                "user": user,
+                "aggregates": aggregates,
+                "state_rows": state_rows,
+                "academic_year": ACADEMIC_YEAR,
+                "nav_active": "overview"
+            }
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/by-state", response_class=HTMLResponse)
+async def director_by_state(request: Request, user: dict = Depends(require_role(["director"]))):
+    selected_state = request.query_params.get("state", "").strip()
+    conn = get_db_connection()
+    try:
+        available_states = [row[0] for row in conn.execute("SELECT DISTINCT state FROM institutions ORDER BY state ASC").fetchall()]
+
+        query = """
+            SELECT
+                i.id,
+                i.name,
+                i.aicte_code,
+                i.state,
+                COUNT(s.id) AS records_checked,
+                SUM(CASE WHEN s.status LIKE 'exception_%' THEN 1 ELSE 0 END) AS exceptions
+            FROM institutions i
+            LEFT JOIN students s ON i.id = s.institution_id AND s.superseded = 0
+        """
+        params = []
+        if selected_state:
+            query += " WHERE i.state = ?"
+            params.append(selected_state)
+
+        query += " GROUP BY i.id ORDER BY i.name ASC"
+        rows = conn.execute(query, params).fetchall()
+
+        inst_rows = []
+        for r in rows:
+            rec_cnt = r["records_checked"] or 0
+            exc_cnt = r["exceptions"] or 0
+            share = round(((rec_cnt - exc_cnt) / rec_cnt * 100), 1) if rec_cnt > 0 else 100.0
+            inst_rows.append({
+                "name": r["name"],
+                "aicte_code": r["aicte_code"],
+                "state": r["state"],
+                "records_checked": rec_cnt,
+                "exceptions": exc_cnt,
+                "share_cleared": share
+            })
+
+        return render_template(
+            request,
+            "director/by_state.html",
+            {
+                "user": user,
+                "available_states": available_states,
+                "selected_state": selected_state,
+                "inst_rows": inst_rows,
+                "nav_active": "by-state"
+            }
+        )
+    finally:
+        conn.close()
+
+
+=== app/static/css/style.css ===
+/* AICTE Student Admission Verification Portal - APAAR Theme */
+:root {
+  --bg-color: #f6fbf8;
+  --bg-card: #ffffff;
+  --text-color: #1f2937;
+  --text-muted: #4b5563;
+  --teal-top: #135b4c;
+  --teal-primary: #186857;
+  --teal-hover: #125446;
+  --teal-accent: #0f766e;
+  --teal-light: #edf7f2;
+  --teal-wash: #dff3e7;
+  --saffron: #d97706;
+  --saffron-light: #fffbeb;
+  --border-color: #d1e7dd;
+  --border-light: #e5efe9;
+  --status-cleared-text: #065f46;
+  --status-cleared-bg: #d1fae5;
+  --status-action-text: #92400e;
+  --status-action-bg: #fef3c7;
+  --status-waiting-text: #075985;
+  --status-waiting-bg: #e0f2fe;
+  --font-base: 16px;
+  --line-height: 1.6;
+}
+
+body.text-size-sm { font-size: 14px; }
+body.text-size-md { font-size: 16px; }
+body.text-size-lg { font-size: 18px; }
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Arial, sans-serif;
+  font-size: var(--font-base);
+  line-height: var(--line-height);
+  color: var(--text-color);
+  background-color: var(--bg-color);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Accessibility: Skip Link & Focus */
+.skip-link {
+  position: absolute;
+  top: -50px;
+  left: 10px;
+  background: var(--teal-top);
+  color: #ffffff;
+  padding: 8px 16px;
+  z-index: 1000;
+  text-decoration: none;
+  font-weight: 700;
+  border-radius: 4px;
+}
+.skip-link:focus {
+  top: 10px;
+  outline: 3px solid var(--saffron);
+}
+
+:focus-visible {
+  outline: 3px solid var(--teal-primary);
+  outline-offset: 2px;
+}
+
+/* 1. Top Strip (APAAR Government of India Bar) */
+.top-strip {
+  background-color: var(--teal-top);
+  color: #ffffff;
+  font-size: 0.85rem;
+  padding: 6px 1rem;
+}
+.top-strip-inner {
+  max-width: 1140px;
+  margin: 0 auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.top-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.flag-icon {
+  border-radius: 2px;
+  display: inline-block;
+}
+.govt-label {
+  color: #ffffff;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+.top-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ctrl-label {
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 0.8125rem;
+}
+.btn-text-size {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  padding: 2px 7px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background 0.15s ease;
+}
+.btn-text-size:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+.top-divider {
+  color: rgba(255, 255, 255, 0.4);
+  margin: 0 4px;
+}
+.lang-link {
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 0.8125rem;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+.lang-link.active {
+  font-weight: 700;
+  text-decoration: underline;
+}
+.user-chip {
+  color: rgba(255, 255, 255, 0.95);
+  font-weight: 500;
+  font-size: 0.8125rem;
+}
+.auth-link {
+  color: #ffffff;
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+.auth-link:hover {
+  text-decoration: underline;
+}
+
+/* 2. Prototype Notice Banner */
+.prototype-notice {
+  background-color: var(--saffron-light);
+  border-bottom: 2px solid #f59e0b;
+  color: #92400e;
+  padding: 6px 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* 3. Header with APAAR Branding */
+header.site-header {
+  background-color: #ffffff;
+  color: #1f2937;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid #e5e7eb;
+}
+.header-inner {
+  max-width: 1140px;
+  margin: 0 auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.header-brand-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.ministry-block {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  line-height: 1.15;
+}
+.min-hi {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #374151;
+}
+.min-en {
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: #4b5563;
+  letter-spacing: 0.04em;
+}
+.brand-divider {
+  width: 1.5px;
+  height: 36px;
+  background-color: #d1d5db;
+}
+.apaar-block {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.apaar-title {
+  font-size: 1.85rem;
+  font-weight: 900;
+  color: var(--teal-primary);
+  line-height: 0.95;
+  letter-spacing: -0.03em;
+}
+.apaar-badge {
+  background-color: var(--teal-primary);
+  color: #ffffff;
+  font-size: 0.52rem;
+  font-weight: 800;
+  padding: 2px 5px;
+  border-radius: 3px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-top: 3px;
+  text-align: center;
+}
+.site-title {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #111827;
+  text-decoration: none;
+  letter-spacing: -0.01em;
+}
+.user-info {
+  display: flex;
+  align-items: center;
+}
+.inst-badge {
+  background-color: var(--teal-light);
+  color: var(--teal-primary);
+  border: 1px solid #cbe6da;
+  border-radius: 20px;
+  padding: 4px 14px;
+  font-weight: 600;
+  font-size: 0.85rem;
+}
+
+/* 4. Navigation */
+nav.site-nav {
+  background-color: #ffffff;
+  border-bottom: 2px solid #e2efe9;
+}
+.nav-inner {
+  max-width: 1140px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.nav-inner a {
+  color: #374151;
+  text-decoration: none;
+  padding: 12px 18px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  border-bottom: 3px solid transparent;
+  transition: all 0.15s ease;
+}
+.nav-inner a:hover {
+  color: var(--teal-primary);
+  background-color: #f6fbf8;
+}
+.nav-inner a.active {
+  color: var(--teal-primary);
+  background-color: var(--teal-light);
+  border-bottom-color: var(--teal-primary);
+  font-weight: 700;
+}
+.demo-pill {
+  background-color: var(--teal-light);
+  color: var(--teal-primary) !important;
+  border: 1px solid #cbe6da;
+  border-radius: 6px;
+  padding: 6px 14px !important;
+  font-size: 0.85rem !important;
+  border-bottom: 1px solid #cbe6da !important;
+}
+.demo-pill:hover,
+.demo-pill.active {
+  background-color: var(--teal-primary) !important;
+  color: #ffffff !important;
+  border-color: var(--teal-primary) !important;
+}
+
+/* 5. Main Content Area with APAAR Mint Wash */
+main.main-content {
+  flex: 1;
+  max-width: 1140px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 1.75rem 1rem 3.5rem 1rem;
+  background: linear-gradient(180deg, var(--teal-wash) 0%, #f6fbf8 160px, transparent 240px);
+}
+
+/* Breadcrumbs */
+.breadcrumbs {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  margin-bottom: 1.25rem;
+}
+.breadcrumbs a {
+  color: var(--teal-primary);
+  text-decoration: none;
+  font-weight: 500;
+}
+.breadcrumbs a:hover {
+  text-decoration: underline;
+}
+
+/* Headings */
+h1 {
+  font-size: 2.1rem;
+  font-weight: 800;
+  color: #114b3e;
+  margin-bottom: 1.25rem;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+h2 {
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--teal-primary);
+  margin-top: 1.75rem;
+  margin-bottom: 0.85rem;
+}
+h3 {
+  font-size: 1.15rem;
+  font-weight: 600;
+  color: #1f2937;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+
+/* Messages & Alerts */
+.alert {
+  padding: 14px 18px;
+  border: 1px solid var(--border-color);
+  border-left-width: 5px;
+  margin-bottom: 1.5rem;
+  border-radius: 8px;
+  background-color: #ffffff;
+}
+.alert-error {
+  background-color: #fef2f2;
+  border-color: #fecaca;
+  border-left-color: #dc2626;
+  color: #991b1b;
+}
+.alert-info {
+  background-color: #eff6ff;
+  border-color: #bfdbfe;
+  border-left-color: var(--teal-primary);
+  color: #1e40af;
+}
+.alert-success {
+  background-color: #f0fdf4;
+  border-color: #bbf7d0;
+  border-left-color: #16a34a;
+  color: #166534;
+}
+
+/* Summary Cards Grid */
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 1.25rem;
+  margin-bottom: 1.75rem;
+}
+.summary-card {
+  border: 1px solid var(--border-color);
+  border-top: 4px solid var(--teal-primary);
+  padding: 1.25rem;
+  background-color: #ffffff;
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(18, 91, 76, 0.04);
+}
+.summary-card .card-label {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.summary-card .card-value {
+  font-size: 2rem;
+  font-weight: 800;
+  color: var(--teal-primary);
+}
+
+/* Tables */
+table.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin-bottom: 1.75rem;
+  font-size: 0.9375rem;
+  background-color: #ffffff;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table.data-table th,
+table.data-table td {
+  padding: 11px 14px;
+  text-align: left;
+}
+table.data-table th {
+  background-color: var(--teal-light);
+  font-weight: 700;
+  color: var(--teal-top);
+  border-bottom: 2px solid #cbe6da;
+}
+table.data-table td {
+  border-bottom: 1px solid var(--border-light);
+  color: #1f2937;
+}
+table.data-table tr:last-child td {
+  border-bottom: none;
+}
+table.data-table tr:hover td {
+  background-color: #f7fcf9;
+}
+
+/* Status Badges */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  border-radius: 20px;
+}
+.status-cleared {
+  color: var(--status-cleared-text);
+  background-color: var(--status-cleared-bg);
+  border: 1px solid #a7f3d0;
+}
+.status-action {
+  color: var(--status-action-text);
+  background-color: var(--status-action-bg);
+  border: 1px solid #fde68a;
+}
+.status-waiting {
+  color: var(--status-waiting-text);
+  background-color: var(--status-waiting-bg);
+  border: 1px solid #bae6fd;
+}
+
+/* Forms & Inputs */
+.form-group {
+  margin-bottom: 1.25rem;
+}
+label.form-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--text-color);
+}
+.field-hint {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="file"],
+select,
+textarea {
+  width: 100%;
+  max-width: 520px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--border-color);
+  font-size: 0.95rem;
+  font-family: inherit;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #1f2937;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--teal-primary);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(24, 104, 87, 0.2);
+}
+textarea {
+  max-width: 720px;
+  min-height: 100px;
+}
+
+/* Buttons */
+.btn {
+  display: inline-block;
+  padding: 9px 20px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-family: inherit;
+  text-align: center;
+  transition: all 0.15s ease;
+}
+.btn-primary {
+  background-color: var(--teal-primary);
+  color: #ffffff;
+  border-color: var(--teal-hover);
+  box-shadow: 0 2px 8px rgba(24, 104, 87, 0.22);
+}
+.btn-primary:hover {
+  background-color: var(--teal-hover);
+  box-shadow: 0 4px 12px rgba(24, 104, 87, 0.3);
+}
+.btn-secondary {
+  background-color: #ffffff;
+  color: var(--teal-primary);
+  border-color: var(--teal-primary);
+  border-width: 1.5px;
+}
+.btn-secondary:hover {
+  background-color: var(--teal-light);
+}
+.btn-group {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 1.25rem;
+}
+
+/* Side-by-side comparison for duplicate review */
+.side-by-side {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5rem;
+  margin-bottom: 1.75rem;
+}
+.side-col {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 1.25rem;
+  background-color: #ffffff;
+  box-shadow: 0 2px 10px rgba(18, 91, 76, 0.04);
+}
+
+/* 6. Footer */
+footer.site-footer {
+  background-color: #edf7f2;
+  border-top: 2px solid var(--border-color);
+  padding: 2rem 1rem;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  margin-top: auto;
+}
+.footer-inner {
+  max-width: 1140px;
+  margin: 0 auto;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.footer-links a {
+  color: var(--teal-primary);
+  text-decoration: none;
+  margin-right: 14px;
+  font-weight: 600;
+}
+.footer-links a:hover {
+  text-decoration: underline;
+}
+
+/* Print Stylesheet */
+@media print {
+  .top-strip,
+  .site-nav,
+  .btn-group,
+  .skip-link,
+  .prototype-notice {
+    display: none !important;
+  }
+  body {
+    font-size: 12pt;
+    color: #000;
+    background: #fff;
+  }
+  main.main-content {
+    max-width: 100%;
+    padding: 0;
+    background: none;
+  }
+  table.data-table {
+    page-break-inside: auto;
+  }
+  tr {
+    page-break-inside: avoid;
+    page-break-after: auto;
+  }
+}
+
+
+=== app/static/js/app.js ===
+// AICTE Student Admission Verification Portal - Minimal Vanilla JS
+(function () {
+  "use strict";
+
+  // Text size switcher (A-, A, A+)
+  function initTextResizer() {
+    var savedSize = localStorage.getItem("aicte_text_size") || "text-size-md";
+    document.body.classList.remove("text-size-sm", "text-size-md", "text-size-lg");
+    document.body.classList.add(savedSize);
+
+    var buttons = document.querySelectorAll(".btn-text-size");
+    buttons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var size = this.getAttribute("data-size");
+        var className = "text-size-" + size;
+        document.body.classList.remove("text-size-sm", "text-size-md", "text-size-lg");
+        document.body.classList.add(className);
+        localStorage.setItem("aicte_text_size", className);
+      });
+    });
+  }
+
+  // Auto-refresh on checking page if present
+  function initCheckingPoll() {
+    var checkingBox = document.getElementById("checking-status-container");
+    if (!checkingBox) return;
+
+    var statusUrl = checkingBox.getAttribute("data-status-url");
+    var resultsUrl = checkingBox.getAttribute("data-results-url");
+    if (!statusUrl || !resultsUrl) return;
+
+    var interval = setInterval(function () {
+      fetch(statusUrl)
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (data && data.progress_pct !== undefined) {
+            var progressBar = document.getElementById("progress-bar-fill");
+            var progressText = document.getElementById("progress-text");
+            if (progressBar) progressBar.style.width = data.progress_pct + "%";
+            if (progressText) progressText.textContent = data.progress_pct + "%";
+
+            if (data.state === "validated" || data.state === "complete" || data.state === "file_rejected") {
+              clearInterval(interval);
+              window.location.href = resultsUrl;
+            }
+          }
+        })
+        .catch(function () {
+          // If fetch fails, user still has manual refresh link
+        });
+    }, 1500);
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    initTextResizer();
+    initCheckingPoll();
+  });
+})();
+
+
+=== app/templates/base.html ===
+<!DOCTYPE html>
+<html lang="{{ current_lang | default('en') }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AICTE Student Admission Verification Portal{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  {% block head_extra %}{% endblock %}
+</head>
+<body class="text-size-md">
+  <a href="#main-content" class="skip-link">{{ 'Skip to main content' | t(current_lang) }}</a>
+
+  <!-- 1. Top Strip (APAAR Government of India Bar) -->
+  <div class="top-strip" role="region" aria-label="Accessibility and preferences">
+    <div class="top-strip-inner">
+      <div class="top-left">
+        <svg class="flag-icon" width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+          <rect width="20" height="4.67" fill="#FF9933"/>
+          <rect y="4.67" width="20" height="4.67" fill="#FFFFFF"/>
+          <rect y="9.34" width="20" height="4.67" fill="#138808"/>
+          <circle cx="10" cy="7" r="1.8" fill="#000080"/>
+        </svg>
+        <span class="govt-label">{{ 'Government of India' | t(current_lang) }}</span>
+      </div>
+      <div class="top-controls">
+        <span class="ctrl-label">{{ 'Text size:' | t(current_lang) }}</span>
+        <button type="button" class="btn-text-size" data-size="sm" aria-label="Small text">A-</button>
+        <button type="button" class="btn-text-size" data-size="md" aria-label="Normal text">A</button>
+        <button type="button" class="btn-text-size" data-size="lg" aria-label="Large text">A+</button>
+        <span class="top-divider" aria-hidden="true">|</span>
+        <span class="ctrl-label">{{ 'Language:' | t(current_lang) }}</span>
+        <a href="?lang=en" class="lang-link {% if current_lang != 'hi' %}active{% endif %}">English</a>
+        <a href="?lang=hi" class="lang-link {% if current_lang == 'hi' %}active{% endif %}">हिन्दी</a>
+        <span class="top-divider" aria-hidden="true">|</span>
+        {% if user %}
+          <span class="user-chip">{{ user.name }} ({{ user.role | capitalize }})</span>
+          <a href="/auth/sign-out" class="auth-link">{{ 'Sign out' | t(current_lang) }}</a>
+        {% else %}
+          <a href="/auth/sign-in" class="auth-link">{{ 'Sign in' | t(current_lang) }}</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Prototype Notice -->
+  <div class="prototype-notice" role="alert">
+    {{ 'Prototype for demonstration. Not an official AICTE website. All data is synthetic.' | t(current_lang) }}
+  </div>
+
+  <!-- 3. Header with APAAR Branding -->
+  <header class="site-header" role="banner">
+    <div class="header-inner">
+      <div class="header-brand-wrap">
+        <div class="ministry-block">
+          <span class="min-hi">शिक्षा मंत्रालय</span>
+          <span class="min-en">MINISTRY OF EDUCATION</span>
+        </div>
+        <div class="brand-divider" aria-hidden="true"></div>
+        <div class="apaar-block">
+          <div class="apaar-title">APAAR</div>
+          <div class="apaar-badge">ONE NATION, ONE STUDENT ID</div>
+        </div>
+        <div class="brand-divider" aria-hidden="true"></div>
+        <a href="/" class="site-title">{{ 'Student Admission Verification Portal' | t(current_lang) }}</a>
+      </div>
+      <div class="user-info">
+        {% if user and user.institution_name %}
+          <span class="inst-badge">{{ user.institution_name }}</span>
+        {% elif user %}
+          <span class="inst-badge">AICTE Administrative Portal</span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <!-- 4. Navigation -->
+  <nav class="site-nav" role="navigation" aria-label="Main menu">
+    <div class="nav-inner">
+      <a href="/" class="{% if nav_active == 'home' %}active{% endif %}">{{ 'Home' | t(current_lang) }}</a>
+      {% if user and user.role == 'institution' %}
+        <a href="/institution/my-institution" class="{% if nav_active == 'my-institution' %}active{% endif %}">{{ 'My institution' | t(current_lang) }}</a>
+        <a href="/institution/programs" class="{% if nav_active == 'programs' %}active{% endif %}">{{ 'Programs' | t(current_lang) }}</a>
+        <a href="/institution/upload" class="{% if nav_active == 'upload' %}active{% endif %}">{{ 'Upload admissions' | t(current_lang) }}</a>
+        <a href="/institution/history" class="{% if nav_active == 'history' %}active{% endif %}">{{ 'History' | t(current_lang) }}</a>
+      {% elif user and user.role == 'officer' %}
+        <a href="/officer/inbox" class="{% if nav_active == 'inbox' %}active{% endif %}">{{ 'Exceptions inbox' | t(current_lang) }}</a>
+        <a href="/officer/decisions" class="{% if nav_active == 'decisions' %}active{% endif %}">{{ 'Decisions history' | t(current_lang) }}</a>
+      {% elif user and user.role == 'director' %}
+        <a href="/director/overview" class="{% if nav_active == 'overview' %}active{% endif %}">{{ 'Overview' | t(current_lang) }}</a>
+        <a href="/director/by-state" class="{% if nav_active == 'by-state' %}active{% endif %}">{{ 'By state' | t(current_lang) }}</a>
+      {% endif %}
+      <a href="/help" class="{% if nav_active == 'help' %}active{% endif %}">{{ 'Help' | t(current_lang) }}</a>
+      <a href="/demo" class="demo-pill {% if nav_active == 'demo' %}active{% endif %}" style="margin-left: auto;">{{ 'Demo accounts' | t(current_lang) }}</a>
+    </div>
+  </nav>
+
+  <!-- 5. Main Content -->
+  <main id="main-content" class="main-content" role="main">
+    {% block breadcrumbs %}
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a href="/">Home</a>
+      </nav>
+    {% endblock %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- 6. Footer -->
+  <footer class="site-footer" role="contentinfo">
+    <div class="footer-inner">
+      <div class="footer-links">
+        <a href="/help">Help and Guide</a>
+        <a href="/help#accessibility">Accessibility Statement</a>
+        <a href="/help#glossary">Plain Language Glossary</a>
+        <a href="/demo">Demo Information</a>
+      </div>
+      <div>
+        <span>Last updated: October 2026 | Demonstration Prototype</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/js/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
+
+
+=== app/templates/home.html ===
+{% extends "base.html" %}
+
+{% block title %}Home - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <span>Home</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Student Admission Verification Portal</h1>
+
+  <p style="font-size: 1.125rem; margin-bottom: 1.5rem; color: #1f2937;">
+    This portal enables approved technical institutions to submit student-level admission records for the academic year.
+    Admissions are verified against approved intake limits, statutory quota rules, and student APAAR identifiers to ensure fair, transparent admissions.
+  </p>
+
+  <div class="btn-group" style="margin-bottom: 2.5rem;">
+    {% if user %}
+      {% if user.role == 'institution' %}
+        <a href="/institution/my-institution" class="btn btn-primary">Go to my institution</a>
+      {% elif user.role == 'officer' %}
+        <a href="/officer/inbox" class="btn btn-primary">Go to exceptions inbox</a>
+      {% elif user.role == 'director' %}
+        <a href="/director/overview" class="btn btn-primary">Go to executive overview</a>
+      {% endif %}
+    {% else %}
+      <a href="/auth/sign-in" class="btn btn-primary">Sign in to portal</a>
+      <a href="/demo" class="btn btn-secondary">Review demo accounts</a>
+    {% endif %}
+  </div>
+
+  <h2>How verification works</h2>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-top: 1rem; margin-bottom: 2.5rem;">
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background-color: #fafafa;">
+      <h3 style="margin-top: 0; color: var(--navy);">1. Submit Admissions</h3>
+      <p style="font-size: 0.9375rem; color: #374151;">
+        Colleges upload student admissions using the standard template. Each record includes the student's APAAR identifier, admitted program, and quota category.
+      </p>
+    </div>
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background-color: #fafafa;">
+      <h3 style="margin-top: 0; color: var(--navy);">2. Automated Verification</h3>
+      <p style="font-size: 0.9375rem; color: #374151;">
+        The system verifies total intake ceilings, category allocations (such as Tuition Fee Waiver and EWS), and checks for duplicate enrollments across institutions.
+      </p>
+    </div>
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background-color: #fafafa;">
+      <h3 style="margin-top: 0; color: var(--navy);">3. Clear Exceptions</h3>
+      <p style="font-size: 0.9375rem; color: #374151;">
+        Any discrepancy produces a plain explanation and instructions on how to resolve it. Scrutiny officers review flagged exceptions with transparent case notes.
+      </p>
+    </div>
+  </div>
+
+  <h2>Statutory & Privacy Assurance</h2>
+  <p style="font-size: 0.9375rem; color: #4b5563; margin-bottom: 1rem;">
+    Full APAAR numbers are never stored in plain text or visible in the portal. All checks comply with national data minimization standards.
+    For questions regarding approved intake limits or submission schedules, consult the <a href="/help" style="color: var(--navy);">Help and Guidelines</a>.
+  </p>
+</div>
+{% endblock %}
+
+
+=== app/templates/sign_in.html ===
+{% extends "base.html" %}
+
+{% block title %}Sign In - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Sign in</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 520px;">
+  <h1>Sign In</h1>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    Access your institution admissions dashboard or AICTE administrative review account.
+  </p>
+
+  {% if error_message %}
+    <div class="alert alert-error" role="alert">
+      <strong>Unable to sign in:</strong> {{ error_message }}
+    </div>
+  {% endif %}
+
+  <form method="post" action="/auth/sign-in">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-group">
+      <label for="email" class="form-label">Official Email Address</label>
+      <div class="field-hint">Enter your registered organizational or officer email address</div>
+      <input type="email" id="email" name="email" value="{{ submitted_email | default('') }}" required autocomplete="email">
+    </div>
+
+    <div class="form-group">
+      <label for="password" class="form-label">Password</label>
+      <div class="field-hint">Enter your portal password</div>
+      <input type="password" id="password" name="password" required autocomplete="current-password">
+    </div>
+
+    <div class="btn-group">
+      <button type="submit" class="btn btn-primary">Sign in</button>
+      <a href="/" class="btn btn-secondary">Cancel</a>
+    </div>
+  </form>
+
+  <div style="margin-top: 2rem; padding: 1rem; background-color: #f9fafb; border: 1px solid var(--border-color);">
+    <h3 style="margin-top: 0; font-size: 1rem; color: var(--navy);">Evaluation and Testing</h3>
+    <p style="font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.5rem;">
+      If you are evaluating this prototype, pre-configured accounts for all three roles are available on the demo page.
+    </p>
+    <a href="/demo" style="font-size: 0.875rem; color: var(--navy); font-weight: bold;">View Demo Accounts and Instant Sign In &rarr;</a>
+  </div>
+</div>
+{% endblock %}
+
+
+=== app/templates/demo.html ===
+{% extends "base.html" %}
+
+{% block title %}Demo Accounts - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Demo accounts</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Prototype Demonstration Accounts</h1>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    This prototype operates entirely on synthetic data. You can switch between roles below to evaluate the system from different perspectives, or use these credentials on the sign-in page.
+  </p>
+
+  <div style="display: flex; flex-direction: column; gap: 1.5rem; margin-bottom: 2rem;">
+    <!-- Institution Role -->
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background: #ffffff;">
+      <h2 style="margin-top: 0; color: var(--navy); font-size: 1.2rem;">1. Institution Admissions Officer</h2>
+      <p style="font-size: 0.9375rem; color: #374151; margin-bottom: 0.75rem;">
+        Role: <strong>institution</strong> | Institution: <strong>Apex Institute of Technology (New Delhi)</strong><br>
+        Email: <code>institution@demo.aicte.gov.in</code> | Password: <code>Password@123</code>
+      </p>
+      <p style="font-size: 0.875rem; color: #4b5563; margin-bottom: 1rem;">
+        Permissions: View approved programs, upload admission CSV files, view validation results, edit records, and track submission history. Scoped strictly to Apex Institute.
+      </p>
+      <form method="post" action="/demo/switch-role" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="institution">
+        <button type="submit" class="btn btn-primary">Switch to Institution Officer</button>
+      </form>
+    </div>
+
+    <!-- Officer Role -->
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background: #ffffff;">
+      <h2 style="margin-top: 0; color: var(--navy); font-size: 1.2rem;">2. AICTE Scrutiny Officer</h2>
+      <p style="font-size: 0.9375rem; color: #374151; margin-bottom: 0.75rem;">
+        Role: <strong>officer</strong> | Name: <strong>Priya Sharma</strong><br>
+        Email: <code>officer@demo.aicte.gov.in</code> | Password: <code>Password@123</code>
+      </p>
+      <p style="font-size: 0.875rem; color: #4b5563; margin-bottom: 1rem;">
+        Permissions: Access the exceptions inbox, inspect flagged duplicate enrollments across colleges, review quota excesses, and record official decisions with mandatory justification notes.
+      </p>
+      <form method="post" action="/demo/switch-role" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="officer">
+        <button type="submit" class="btn btn-primary">Switch to AICTE Officer</button>
+      </form>
+    </div>
+
+    <!-- Director Role -->
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background: #ffffff;">
+      <h2 style="margin-top: 0; color: var(--navy); font-size: 1.2rem;">3. AICTE Executive Director</h2>
+      <p style="font-size: 0.9375rem; color: #374151; margin-bottom: 0.75rem;">
+        Role: <strong>director</strong> | Name: <strong>Dr. Rajesh Varma</strong><br>
+        Email: <code>director@demo.aicte.gov.in</code> | Password: <code>Password@123</code>
+      </p>
+      <p style="font-size: 0.875rem; color: #4b5563; margin-bottom: 1rem;">
+        Permissions: View state-level aggregate compliance, submission numbers, and exception totals. Strict privacy boundary: the director role has zero access to individual student records.
+      </p>
+      <form method="post" action="/demo/switch-role" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="director">
+        <button type="submit" class="btn btn-primary">Switch to Executive Director</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+
+=== app/templates/help.html ===
+{% extends "base.html" %}
+
+{% block title %}Help and Guidelines - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Help and guidelines</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Help and Guidelines</h1>
+
+  <section style="margin-bottom: 2rem;">
+    <h2>Admission CSV Template Guide</h2>
+    <p style="color: var(--text-muted); margin-bottom: 0.75rem;">
+      Institutions must submit admission records in standard comma-separated values (CSV) format. Download the official blank template below:
+    </p>
+    <p>
+      <a href="/institution/template" class="btn btn-secondary">Download Admission Template (CSV)</a>
+    </p>
+
+    <h3 style="margin-top: 1.25rem;">Required Columns</h3>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Column Header</th>
+          <th scope="col">Description</th>
+          <th scope="col">Example / Format</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>apaar_id</code></td>
+          <td>12-character student academic identifier. Leave blank for provisional.</td>
+          <td><code>981234567890</code></td>
+        </tr>
+        <tr>
+          <td><code>full_name</code></td>
+          <td>Full legal name of the admitted student.</td>
+          <td><code>Aarav Kumar Sharma</code></td>
+        </tr>
+        <tr>
+          <td><code>birth_year</code></td>
+          <td>4-digit year of birth.</td>
+          <td><code>2006</code></td>
+        </tr>
+        <tr>
+          <td><code>program_name</code></td>
+          <td>Exact name of the AICTE approved technical program.</td>
+          <td><code>Computer Science and Engineering</code></td>
+        </tr>
+        <tr>
+          <td><code>category</code></td>
+          <td>Statutory category: General, OBC, SC, ST, EWS.</td>
+          <td><code>General</code></td>
+        </tr>
+        <tr>
+          <td><code>quota_type</code></td>
+          <td>Seat quota: general, tfw (fee waiver), ews.</td>
+          <td><code>general</code></td>
+        </tr>
+        <tr>
+          <td><code>admission_date</code></td>
+          <td>Date of official admission (YYYY-MM-DD).</td>
+          <td><code>2026-08-15</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="glossary" style="margin-bottom: 2rem;">
+    <h2>Plain Language Glossary</h2>
+    <dl style="display: grid; grid-template-columns: 200px 1fr; gap: 12px; margin-top: 1rem;">
+      <dt style="font-weight: bold; color: var(--navy);">Approved Intake</dt>
+      <dd style="color: #374151;">The maximum number of students an institution is legally authorized by AICTE to admit to a given program for the academic session.</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">APAAR ID</dt>
+      <dd style="color: #374151;">Automated Permanent Academic Account Registry. A lifelong sovereign academic identifier for students under the National Education Policy (NEP 2020).</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">Provisional Admission</dt>
+      <dd style="color: #374151;">A temporary admission record for students whose APAAR ID has not yet been generated at counseling. Held for 30 calendar days before expiry.</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">TFW (Tuition Fee Waiver)</dt>
+      <dd style="color: #374151;">A supernumerary quota reserving up to 5% of approved intake for meritorious economically disadvantaged students.</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">Exceptions</dt>
+      <dd style="color: #374151;">Admissions that breach statutory limits, duplicate enrollments across colleges, or contain unverified details requiring human officer review.</dd>
+    </dl>
+  </section>
+
+  <section id="accessibility" style="margin-bottom: 2rem;">
+    <h2>Accessibility Statement</h2>
+    <p style="color: var(--text-muted);">
+      This portal is designed to meet WCAG 2.1 AA criteria and Government of India Guidelines for Indian Government Websites (GIGW 3.0).
+      Key provisions include high contrast text, visible keyboard focus indicators, standard semantic landmarks, text size scaling, and complete usability with JavaScript disabled.
+    </p>
+  </section>
+</div>
+{% endblock %}
+
+
+=== app/templates/institution/home.html ===
+{% extends "base.html" %}
+
+{% block title %}My Institution - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>My institution</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>{{ inst.name }}</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  AICTE Permanent ID: <strong>{{ inst.aicte_code }}</strong> | State: <strong>{{ inst.state }}</strong> ({{ inst.region }} Region) | Academic Year: <strong>{{ academic_year }}</strong>
+</p>
+
+<!-- Submission Status Line -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Submission Status</div>
+    <div class="card-value" style="font-size: 1.35rem;">
+      {% if overall_status == 'complete' %}
+        <span class="status-badge status-cleared">Complete for this year</span>
+      {% elif overall_status == 'needs_action' %}
+        <span class="status-badge status-action">Needs action ({{ exception_count }} exceptions)</span>
+      {% else %}
+        <span class="status-badge status-waiting">Not submitted yet</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Total Admitted Records</div>
+    <div class="card-value">{{ total_admitted }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Approved Programs</div>
+    <div class="card-value">{{ programs | length }}</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 2.5rem;">
+  <a href="/institution/upload" class="btn btn-primary">Upload admissions</a>
+  {% if latest_batch_id %}
+    <a href="/institution/results/{{ latest_batch_id }}" class="btn btn-secondary">View latest results</a>
+  {% endif %}
+  <a href="/institution/programs" class="btn btn-secondary">Review approved programs</a>
+</div>
+
+<h2>Academic Programs & Capacity (Academic Year {{ academic_year }})</h2>
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">Program Name</th>
+      <th scope="col">Level</th>
+      <th scope="col">Approved Intake</th>
+      <th scope="col">Admitted on Record</th>
+      <th scope="col">Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in programs %}
+      <tr>
+        <td><strong>{{ p.name }}</strong></td>
+        <td>{{ p.level | default('Under Graduate') }}</td>
+        <td>{{ p.approved_intake }}</td>
+        <td>{{ p.admitted_count }}</td>
+        <td>
+          {% if p.admitted_count > p.approved_intake %}
+            <span class="status-badge status-action">Over limit (+{{ p.admitted_count - p.approved_intake }})</span>
+          {% elif p.admitted_count > 0 %}
+            <span class="status-badge status-cleared">Within limit</span>
+          {% else %}
+            <span class="status-badge status-waiting">No records</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
+
+
+=== app/templates/institution/programs.html ===
+{% extends "base.html" %}
+
+{% block title %}Approved Programs - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Programs</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 900px;">
+  <h1>Approved Technical Programs</h1>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    These are the programs officially approved by AICTE for {{ inst.name }} for Academic Year {{ academic_year }}.
+    Admissions submitted via CSV must correspond exactly to these approved program names and intake capacities.
+  </p>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Program Name</th>
+        <th scope="col">Level</th>
+        <th scope="col">Approved Intake</th>
+        <th scope="col">TFW Quota Cap (5%)</th>
+        <th scope="col">EWS Quota Cap (10%)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in programs %}
+        <tr>
+          <td><strong>{{ p.name }}</strong></td>
+          <td>{{ p.level | default('Under Graduate') }}</td>
+          <td>{{ p.approved_intake }} seats</td>
+          <td>{{ (p.approved_intake * 0.05) | int }} seats</td>
+          <td>{{ (p.approved_intake * 0.10) | int }} seats</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="btn-group">
+    <a href="/institution/upload" class="btn btn-primary">Proceed to upload admissions</a>
+    <a href="/institution/my-institution" class="btn btn-secondary">Back to institution home</a>
+  </div>
+</div>
+{% endblock %}
+
+

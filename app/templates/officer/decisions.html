@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}Decisions History - AICTE Scrutiny Officer{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Decisions history</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Officer Decisions History</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Audit record of all formal determinations and instructions issued by AICTE scrutiny officers.
+</p>
+
+{% if decisions | length == 0 %}
+  <div class="alert alert-info">
+    No decisions have been recorded yet. Visit the <a href="/officer/inbox" style="color: var(--navy); font-weight: bold;">Exceptions inbox</a> to review pending cases.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Case Ref</th>
+        <th scope="col">Student</th>
+        <th scope="col">Institution</th>
+        <th scope="col">Decision</th>
+        <th scope="col">Decision Note</th>
+        <th scope="col">Decided At</th>
+        <th scope="col">Officer</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in decisions %}
+        <tr>
+          <td><strong>{{ d.reference_no }}</strong></td>
+          <td>{{ d.student_name }}</td>
+          <td>{{ d.inst_name }}</td>
+          <td>
+            {% if d.decision == 'accept' %}
+              <span class="status-badge status-cleared">Accepted</span>
+            {% elif d.decision == 'ask_institution' %}
+              <span class="status-badge status-action">Action requested</span>
+            {% else %}
+              <span class="status-badge status-waiting">Escalated</span>
+            {% endif %}
+          </td>
+          <td style="max-width: 320px; font-size: 0.875rem;">{{ d.note | default('No note entered') }}</td>
+          <td>{{ d.decided_at[:16] }}</td>
+          <td>{{ d.officer_name }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+
+{% block title %}Approved Programs - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Programs</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 900px;">
+  <h1>Approved Technical Programs</h1>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    These are the programs officially approved by AICTE for {{ inst.name }} for Academic Year {{ academic_year }}.
+    Admissions submitted via CSV must correspond exactly to these approved program names and intake capacities.
+  </p>
+
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Program Name</th>
+        <th scope="col">Level</th>
+        <th scope="col">Approved Intake</th>
+        <th scope="col">TFW Quota Cap (5%)</th>
+        <th scope="col">EWS Quota Cap (10%)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in programs %}
+        <tr>
+          <td><strong>{{ p.name }}</strong></td>
+          <td>{{ p.level | default('Under Graduate') }}</td>
+          <td>{{ p.approved_intake }} seats</td>
+          <td>{{ (p.approved_intake * 0.05) | int }} seats</td>
+          <td>{{ (p.approved_intake * 0.10) | int }} seats</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="btn-group">
+    <a href="/institution/upload" class="btn btn-primary">Proceed to upload admissions</a>
+    <a href="/institution/my-institution" class="btn btn-secondary">Back to institution home</a>
+  </div>
+</div>
+{% endblock %}

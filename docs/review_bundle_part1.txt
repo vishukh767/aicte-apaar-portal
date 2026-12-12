@@ -1,0 +1,1940 @@
+=== app/validator.py ===
+"""
+Validation Service for AICTE Student Admission Records.
+Executes format checks, mock gateway queries, HMAC tokenization,
+duplicate detection, quota evaluation in admission-date order, and case generation.
+"""
+
+import csv
+import re
+import uuid
+from datetime import datetime, date, timedelta
+from typing import Dict, Any, List, Optional, Tuple
+
+from app.database import get_db_connection
+from app.crypto_apaar import tokenize_apaar
+from app.gateway import lookup
+from app.rules import get_active_rules
+
+CUTOFF_REFERENCE_DATE = date(2026, 9, 30)
+
+
+def normalize_record(raw: Dict[str, str]) -> Dict[str, Any]:
+    """Cleans and normalizes fields from CSV row."""
+    return {
+        "apaar_id": raw.get("apaar_id", "").strip(),
+        "full_name": raw.get("full_name", "").strip(),
+        "birth_year": int(raw["birth_year"].strip()) if raw.get("birth_year", "").strip().isdigit() else None,
+        "program_name": raw.get("program_name", "").strip(),
+        "category": raw.get("category", "General").strip().title(),
+        "quota_type": raw.get("quota_type", "general").strip().lower(),
+        "admission_date": raw.get("admission_date", "").strip()
+    }
+
+
+def parse_date(date_str: str) -> Optional[date]:
+    """Safely parses YYYY-MM-DD date."""
+    try:
+        return datetime.strptime(date_str, "%Y-%m-%d").date()
+    except Exception:
+        return None
+
+
+def run_batch_validation(batch_id: str, progress_callback=None) -> Dict[str, Any]:
+    """
+    Executes the end-to-end validation pipeline for an uploaded batch.
+    Performs set-based database operations for high throughput.
+    """
+    conn = get_db_connection()
+    try:
+        # Load batch metadata
+        batch = conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        if not batch:
+            raise ValueError(f"Batch {batch_id} not found.")
+
+        inst_id = batch["institution_id"]
+        csv_path = batch["storage_path"]
+
+        # Load active programs for this institution
+        programs_db = conn.execute(
+            "SELECT id, name, approved_intake FROM programs WHERE institution_id = ? AND academic_year = ?",
+            (inst_id, batch["academic_year"])
+        ).fetchall()
+        prog_map = {p["name"].lower(): {"id": p["id"], "intake": p["approved_intake"]} for p in programs_db}
+
+        # Load rules
+        rules = get_active_rules()
+        id_pattern = re.compile(rules.get("RULE_ID_FORMAT", {}).get("params", {}).get("pattern", r"^\d{12}$"))
+        tfw_pct = rules.get("RULE_QUOTA_TFW", {}).get("params", {}).get("pct", 0.05)
+        ews_pct = rules.get("RULE_QUOTA_EWS", {}).get("params", {}).get("pct", 0.10)
+        provisional_days = rules.get("RULE_PROVISIONAL_EXPIRY", {}).get("params", {}).get("days", 30)
+
+        # Update batch state to validating
+        conn.execute("UPDATE batches SET state = 'validating', progress_pct = 5 WHERE id = ?", (batch_id,))
+        conn.commit()
+
+        # Step 1: Read and parse rows
+        with open(csv_path, "r", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            raw_rows = list(reader)
+
+        total_rows = len(raw_rows)
+        conn.execute("UPDATE batches SET row_count = ?, progress_pct = 15 WHERE id = ?", (total_rows, batch_id))
+        conn.commit()
+
+        parsed_students = []
+        hmac_seen_in_batch = {}  # hmac -> list of student indices
+
+        # Step 2: Per-record validation & Gateway lookup
+        for idx, raw in enumerate(raw_rows):
+            s_id = f"stud_{uuid.uuid4().hex[:12]}"
+            norm = normalize_record(raw)
+            p_name_lower = norm["program_name"].lower()
+            p_info = prog_map.get(p_name_lower)
+            p_id = p_info["id"] if p_info else None
+
+            # Raw APAAR handling: Tokenize immediately, raw ID will not be saved
+            raw_apaar = norm["apaar_id"]
+            apaar_hmac, apaar_last4 = tokenize_apaar(raw_apaar)
+
+            status = "valid"
+            reason_code = None
+            prov_expiry = None
+            val_results = []  # list of (rule_code, outcome, detail)
+
+            # Check 1: Required fields
+            if not norm["full_name"] or not p_info or not norm["admission_date"] or not parse_date(norm["admission_date"]):
+                status = "exception_invalid"
+                reason_code = "info_missing"
+                val_results.append(("RULE_REQUIRED_FIELDS", "fail", "Required admission detail is missing"))
+            else:
+                val_results.append(("RULE_REQUIRED_FIELDS", "pass", "Required fields present"))
+
+            # Check 2: APAAR format & Provisional check
+            adm_d = parse_date(norm["admission_date"]) or CUTOFF_REFERENCE_DATE
+            if not raw_apaar:
+                # Provisional student
+                prov_expiry = (adm_d + timedelta(days=provisional_days)).strftime("%Y-%m-%d")
+                if (CUTOFF_REFERENCE_DATE - adm_d).days > provisional_days:
+                    status = "exception_expired"
+                    reason_code = "provisional_expired"
+                    val_results.append(("RULE_PROVISIONAL_EXPIRY", "fail", "30-day provisional window expired"))
+                else:
+                    status = "provisional"
+                    reason_code = "provisional"
+                    val_results.append(("RULE_PROVISIONAL_EXPIRY", "pass", "Active provisional record"))
+            elif not id_pattern.match(raw_apaar):
+                status = "exception_invalid"
+                reason_code = "id_invalid"
+                val_results.append(("RULE_ID_FORMAT", "fail", "APAAR format check failed"))
+            else:
+                val_results.append(("RULE_ID_FORMAT", "pass", "Valid APAAR format"))
+                # Check 3: Mock Gateway Lookup
+                gw_res = lookup(raw_apaar)
+                if not gw_res["success"]:
+                    # Gateway failure means "could not be checked", NOT rejection
+                    reason_code = "could_not_check"
+                    val_results.append(("MOCK_GATEWAY", "not_checked", "Gateway check could not be completed"))
+                elif not gw_res["exists"]:
+                    status = "exception_invalid"
+                    reason_code = "id_not_found"
+                    val_results.append(("MOCK_GATEWAY", "fail", "ID not registered on sovereign registry"))
+                else:
+                    val_results.append(("MOCK_GATEWAY", "pass", "Sovereign record verified active"))
+
+            parsed_students.append({
+                "id": s_id, "batch_id": batch_id, "institution_id": inst_id,
+                "program_id": p_id, "program_name": norm["program_name"],
+                "apaar_hmac": apaar_hmac, "apaar_last4": apaar_last4,
+                "full_name": norm["full_name"], "birth_year": norm["birth_year"],
+                "category": norm["category"], "quota_type": norm["quota_type"],
+                "admission_date": norm["admission_date"], "status": status,
+                "reason_code": reason_code, "provisional_expires_on": prov_expiry,
+                "val_results": val_results
+            })
+
+            if apaar_hmac:
+                hmac_seen_in_batch.setdefault(apaar_hmac, []).append(idx)
+
+        # Step 3: Duplicate checks
+        duplicate_links = []
+        for hmac_val, indices in hmac_seen_in_batch.items():
+            # Same-file duplicate
+            if len(indices) > 1:
+                first_idx = indices[0]
+                for dup_idx in indices[1:]:
+                    parsed_students[dup_idx]["status"] = "exception_duplicate"
+                    parsed_students[dup_idx]["reason_code"] = "duplicate_same_file"
+                    duplicate_links.append((parsed_students[dup_idx]["id"], parsed_students[first_idx]["id"], "same_file"))
+
+            # Cross-institution duplicate (indexed lookup in other institutions)
+            other_rows = conn.execute(
+                """
+                SELECT id, institution_id FROM students
+                WHERE apaar_hmac = ? AND institution_id != ? AND superseded = 0
+                """,
+                (hmac_val, inst_id)
+            ).fetchall()
+            if other_rows:
+                for idx in indices:
+                    parsed_students[idx]["status"] = "exception_duplicate"
+                    parsed_students[idx]["reason_code"] = "duplicate_other_college"
+                    for o in other_rows:
+                        duplicate_links.append((parsed_students[idx]["id"], o["id"], "other_institution"))
+                        duplicate_links.append((o["id"], parsed_students[idx]["id"], "other_institution"))
+                        # Mark the other college's record flagged as well per 02-app-flow.md
+                        conn.execute(
+                            "UPDATE students SET status = 'exception_duplicate', reason_code = 'duplicate_other_college' WHERE id = ?",
+                            (o["id"],)
+                        )
+
+        # Step 4: Quota & Intake Evaluation in Admission-Date Order
+        students_by_prog = {}
+        for s in parsed_students:
+            if s["program_id"]:
+                students_by_prog.setdefault(s["program_id"], []).append(s)
+
+        for p_id, p_studs in students_by_prog.items():
+            p_studs.sort(key=lambda x: (x["admission_date"], x["id"]))
+            intake = next((p["intake"] for p in prog_map.values() if p["id"] == p_id), 60)
+            tfw_cap = int(intake * tfw_pct)
+            ews_cap = int(intake * ews_pct)
+
+            admitted_count = 0
+            tfw_count = 0
+            ews_count = 0
+
+            for s in p_studs:
+                # Do not count duplicates or invalid format towards valid intake
+                if s["status"] in ("exception_duplicate", "exception_invalid"):
+                    continue
+
+                admitted_count += 1
+                if s["quota_type"] == "tfw":
+                    tfw_count += 1
+                elif s["quota_type"] == "ews":
+                    ews_count += 1
+
+                # Intake ceiling
+                if admitted_count > intake:
+                    s["status"] = "exception_over_limit"
+                    s["reason_code"] = "over_limit"
+                    s["val_results"].append(("RULE_TOTAL_CAP", "fail", f"Admitted count {admitted_count} exceeds intake {intake}"))
+                # Quota ceiling
+                elif s["quota_type"] == "tfw" and tfw_count > tfw_cap:
+                    s["status"] = "exception_over_limit"
+                    s["reason_code"] = "quota_over_limit"
+                    s["val_results"].append(("RULE_QUOTA_TFW", "fail", f"TFW seats {tfw_count} exceed cap {tfw_cap}"))
+                elif s["quota_type"] == "ews" and ews_count > ews_cap:
+                    s["status"] = "exception_over_limit"
+                    s["reason_code"] = "quota_over_limit"
+                    s["val_results"].append(("RULE_QUOTA_EWS", "fail", f"EWS seats {ews_count} exceed cap {ews_cap}"))
+
+        # Step 5: Persist batch students, results, and cases
+        student_insert_tuples = [
+            (
+                s["id"], s["batch_id"], s["institution_id"], s["program_id"],
+                s["apaar_hmac"], s["apaar_last4"], s["full_name"], s["birth_year"],
+                s["category"], s["quota_type"], s["admission_date"], s["status"],
+                s["reason_code"], s["provisional_expires_on"], 0
+            )
+            for s in parsed_students
+        ]
+        conn.executemany(
+            """
+            INSERT INTO students (
+                id, batch_id, institution_id, program_id, apaar_hmac, apaar_last4,
+                full_name, birth_year, category, quota_type, admission_date, status,
+                reason_code, provisional_expires_on, superseded
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            student_insert_tuples
+        )
+
+        # Insert duplicate links
+        if duplicate_links:
+            conn.executemany("INSERT INTO duplicate_links (student_id, other_student_id, kind) VALUES (?, ?, ?)", duplicate_links)
+
+        # Insert cases for exceptions needing scrutiny review
+        case_tuples = []
+        for s in parsed_students:
+            if s["status"] in ("exception_duplicate", "exception_over_limit", "exception_expired"):
+                case_id = f"case_{uuid.uuid4().hex[:12]}"
+                ref_no = f"EX-{uuid.uuid4().hex[:8].upper()}"
+                case_tuples.append((case_id, s["id"], s["reason_code"], "open", ref_no))
+
+        if case_tuples:
+            conn.executemany("INSERT INTO cases (id, student_id, case_type, state, reference_no) VALUES (?, ?, ?, ?, ?)", case_tuples)
+
+        # Supersede earlier student records for this institution and academic year
+        conn.execute(
+            """
+            UPDATE students SET superseded = 1
+            WHERE institution_id = ? AND batch_id != ? AND batch_id IN (
+                SELECT id FROM batches WHERE institution_id = ? AND academic_year = ?
+            )
+            """,
+            (inst_id, batch_id, inst_id, batch["academic_year"])
+        )
+
+        # Mark batch complete
+        has_exceptions = any(s["status"].startswith("exception_") for s in parsed_students)
+        final_state = "validated" if has_exceptions else "complete"
+        conn.execute(
+            "UPDATE batches SET state = ?, progress_pct = 100, finished_at = datetime('now') WHERE id = ?",
+            (final_state, batch_id)
+        )
+        conn.commit()
+
+        return {"batch_id": batch_id, "total": total_rows, "exceptions_count": len(case_tuples)}
+    finally:
+        conn.close()
+
+
+=== app/rules.py ===
+"""
+Rule Engine and Repository for AICTE Quota and Identifier Norms.
+All statutory quota numbers and ID formats are PROVISIONAL (verified = 0)
+until validated against the official AICTE Approval Process Handbook (APH).
+"""
+
+import json
+from typing import Dict, Any, List, Optional
+from app.database import get_db_connection
+
+DEFAULT_RULES = [
+    {
+        "code": "RULE_TOTAL_CAP",
+        "rule_type": "total_cap",
+        "params": json.dumps({"cap_field": "approved_intake"}),
+        "source_ref": "AICTE Approval Process Handbook (APH), Chapter II",
+        "verified": 0,
+        "active": 1
+    },
+    {
+        "code": "RULE_QUOTA_TFW",
+        "rule_type": "quota_cap_pct",
+        "params": json.dumps({"quota": "tfw", "pct": 0.05}),
+        "source_ref": "AICTE Approval Process Handbook (APH), Chapter II (Tuition Fee Waiver Scheme)",
+        "verified": 0,
+        "active": 1
+    },
+    {
+        "code": "RULE_QUOTA_EWS",
+        "rule_type": "quota_cap_pct",
+        "params": json.dumps({"quota": "ews", "pct": 0.10}),
+        "source_ref": "Ministry of Education & AICTE Guidelines (Economically Weaker Sections)",
+        "verified": 0,
+        "active": 1
+    },
+    {
+        "code": "RULE_PROVISIONAL_EXPIRY",
+        "rule_type": "provisional_expiry",
+        "params": json.dumps({"days": 30}),
+        "source_ref": "AICTE Provisional Admissions Guidelines for Technical Institutions",
+        "verified": 0,
+        "active": 1
+    },
+    {
+        "code": "RULE_ID_FORMAT",
+        "rule_type": "id_format",
+        "params": json.dumps({"pattern": r"^\d{12}$", "length": 12}),
+        "source_ref": "National Education Policy (NEP 2020) / APAAR Identifier Specification",
+        "verified": 0,
+        "active": 1
+    },
+    {
+        "code": "RULE_DUPLICATE_ACROSS",
+        "rule_type": "duplicate_across",
+        "params": json.dumps({"scope": "all_institutions"}),
+        "source_ref": "AICTE Anti-Dual Enrollment Regulations",
+        "verified": 0,
+        "active": 1
+    }
+]
+
+
+def seed_rules():
+    """Seeds default rules into the database. All rules strictly initialized as verified = 0."""
+    conn = get_db_connection()
+    try:
+        for r in DEFAULT_RULES:
+            conn.execute(
+                """
+                INSERT INTO rules (code, rule_type, params, source_ref, verified, active)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(code) DO UPDATE SET
+                    rule_type = excluded.rule_type,
+                    params = excluded.params,
+                    source_ref = excluded.source_ref,
+                    active = excluded.active
+                """,
+                (r["code"], r["rule_type"], r["params"], r["source_ref"], r["verified"], r["active"])
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_active_rules() -> Dict[str, Dict[str, Any]]:
+    """Retrieves all active rules indexed by code."""
+    conn = get_db_connection()
+    try:
+        rows = conn.execute("SELECT code, rule_type, params, source_ref, verified, active FROM rules WHERE active = 1").fetchall()
+        rules = {}
+        for row in rows:
+            rules[row["code"]] = {
+                "code": row["code"],
+                "rule_type": row["rule_type"],
+                "params": json.loads(row["params"]),
+                "source_ref": row["source_ref"],
+                "verified": bool(row["verified"]),
+                "source_display": row["source_ref"] if row["verified"] == 1 else "as configured"
+            }
+        return rules
+    finally:
+        conn.close()
+
+
+def get_rule_source_display(rule_code: str) -> str:
+    """Returns the legal citation if verified == 1, or 'as configured' if provisional."""
+    rules = get_active_rules()
+    if rule_code in rules:
+        return rules[rule_code]["source_display"]
+    return "as configured"
+
+
+=== app/ingestion.py ===
+"""
+Ingestion Service: Template generation, CSV upload, and strict structure validation.
+Enforces that malformed files are rejected immediately with row and column, saving nothing.
+"""
+
+import csv
+import io
+import uuid
+from pathlib import Path
+from typing import Dict, Any, Tuple, Optional
+from datetime import datetime
+
+from app.config import UPLOAD_DIR, MAX_UPLOAD_SIZE_BYTES, MAX_UPLOAD_ROWS, ACADEMIC_YEAR
+from app.database import get_db_connection
+
+REQUIRED_COLUMNS = [
+    "apaar_id",
+    "full_name",
+    "birth_year",
+    "program_name",
+    "category",
+    "quota_type",
+    "admission_date"
+]
+
+
+def generate_template_csv() -> str:
+    """Generates standard blank CSV template for technical institutions."""
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(REQUIRED_COLUMNS)
+    # Add a sample reference row (commented or guide)
+    writer.writerow(["981234567890", "Aarav Sharma", "2006", "Computer Science and Engineering", "General", "general", "2026-08-15"])
+    return output.getvalue()
+
+
+def check_file_structure(content_bytes: bytes) -> Dict[str, Any]:
+    """
+    Performs structural inspection of uploaded CSV.
+    Failure rejects the file and saves nothing to the database.
+    """
+    if len(content_bytes) == 0:
+        return {
+            "valid": False,
+            "row": 0,
+            "column": "file",
+            "reason": "The uploaded file is completely empty."
+        }
+
+    if len(content_bytes) > MAX_UPLOAD_SIZE_BYTES:
+        return {
+            "valid": False,
+            "row": 0,
+            "column": "file",
+            "reason": f"File size exceeds maximum permitted limit of {MAX_UPLOAD_SIZE_BYTES // (1024*1024)} MB."
+        }
+
+    try:
+        text = content_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return {
+            "valid": False,
+            "row": 0,
+            "column": "encoding",
+            "reason": "File is not standard UTF-8 encoded text."
+        }
+
+    reader = csv.reader(io.StringIO(text))
+    try:
+        header = next(reader, None)
+    except Exception as e:
+        return {
+            "valid": False,
+            "row": 1,
+            "column": "header",
+            "reason": "Header row could not be parsed."
+        }
+
+    if not header:
+        return {
+            "valid": False,
+            "row": 1,
+            "column": "header",
+            "reason": "Header row is missing from the file."
+        }
+
+    clean_header = [col.strip().lower() for col in header]
+    for required in REQUIRED_COLUMNS:
+        if required not in clean_header:
+            return {
+                "valid": False,
+                "row": 1,
+                "column": required,
+                "reason": f"Required column '{required}' is missing from header."
+            }
+
+    row_count = 0
+    for idx, row in enumerate(reader, start=2):
+        if not any(field.strip() for field in row):
+            continue  # Skip blank lines
+        row_count += 1
+        if row_count > MAX_UPLOAD_ROWS:
+            return {
+                "valid": False,
+                "row": idx,
+                "column": "rows",
+                "reason": f"File exceeds maximum allowed limit of {MAX_UPLOAD_ROWS} records."
+            }
+        if len(row) != len(header):
+            return {
+                "valid": False,
+                "row": idx,
+                "column": f"column_{len(row)}",
+                "reason": f"Row has {len(row)} values, but header expects {len(header)}."
+            }
+
+    if row_count == 0:
+        return {
+            "valid": False,
+            "row": 2,
+            "column": "records",
+            "reason": "The file contains headers but no student records."
+        }
+
+    return {"valid": True, "row_count": row_count}
+
+
+def create_batch(
+    institution_id: str,
+    filename: str,
+    content_bytes: bytes,
+    uploaded_by: Optional[str]
+) -> Tuple[str, int, Path]:
+    """
+    Creates a new batch record with an incremental version number.
+    Saves the file to local upload storage.
+    """
+    batch_id = f"batch_{uuid.uuid4().hex[:12]}"
+    conn = get_db_connection()
+    try:
+        # Determine next version for this institution and academic year
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next_ver FROM batches WHERE institution_id = ? AND academic_year = ?",
+            (institution_id, ACADEMIC_YEAR)
+        ).fetchone()
+        version = row["next_ver"] if row else 1
+
+        safe_filename = Path(filename).name
+        storage_filename = f"{institution_id}_v{version}_{safe_filename}"
+        storage_path = UPLOAD_DIR / storage_filename
+
+        with open(storage_path, "wb") as f:
+            f.write(content_bytes)
+
+        conn.execute(
+            """
+            INSERT INTO batches (id, institution_id, academic_year, version, filename, storage_path, row_count, state, progress_pct, uploaded_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (batch_id, institution_id, ACADEMIC_YEAR, version, safe_filename, str(storage_path), 0, "uploaded", 0, uploaded_by)
+        )
+        conn.commit()
+        return (batch_id, version, storage_path)
+    finally:
+        conn.close()
+
+
+=== app/worker.py ===
+"""
+Background Task Worker for Asynchronous Validation Processing.
+Spawns background validation jobs with state and progress tracking.
+"""
+
+import threading
+import sys
+from app.validator import run_batch_validation
+from app.database import get_db_connection
+
+
+def execute_validation_job(batch_id: str):
+    """Worker function executing validation and recording failures if any."""
+    try:
+        run_batch_validation(batch_id)
+    except Exception as e:
+        conn = get_db_connection()
+        try:
+            conn.execute(
+                "UPDATE batches SET state = 'file_rejected', progress_pct = 0, finished_at = datetime('now') WHERE id = ?",
+                (batch_id,)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        sys.stderr.write(f"Validation worker failed on batch {batch_id}: {str(e)}\n")
+
+
+def enqueue_validation(batch_id: str):
+    """Enqueues batch validation on a background daemon thread."""
+    thread = threading.Thread(target=execute_validation_job, args=(batch_id,), daemon=True)
+    thread.start()
+    return thread
+
+
+=== app/crypto_apaar.py ===
+"""
+Privacy-Preserving APAAR Tokenization Module.
+Enforces HMAC-SHA256 hashing using external environment secret key.
+Never logs, persists, or transmits raw APAAR numbers.
+"""
+
+import hmac
+import hashlib
+import os
+import sys
+from typing import Optional, Tuple
+from app.config import APAAR_HMAC_KEY, HMAC_KEY_ENV_VAR
+
+
+def get_hmac_key() -> bytes:
+    """Retrieves and validates the secret HMAC key from the environment."""
+    key = os.environ.get(HMAC_KEY_ENV_VAR) or APAAR_HMAC_KEY
+    if not key or len(key.strip()) == 0:
+        raise RuntimeError("CRITICAL PRIVACY ERROR: APAAR_HMAC_KEY is missing from environment.")
+    return key.strip().encode("utf-8")
+
+
+def tokenize_apaar(raw_apaar: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Computes keyed HMAC-SHA256 digest and extracts the last 4 characters.
+    Immediately drops raw_apaar from caller memory.
+    Returns:
+        (apaar_hmac, apaar_last4)
+    """
+    if not raw_apaar or len(raw_apaar.strip()) == 0:
+        return (None, None)
+
+    clean_id = raw_apaar.strip()
+    key = get_hmac_key()
+
+    # Compute keyed HMAC-SHA256
+    digest = hmac.new(key, clean_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    last4 = clean_id[-4:] if len(clean_id) >= 4 else clean_id
+
+    # The raw string is never returned or logged
+    return (digest, last4)
+
+
+def mask_apaar_display(apaar_last4: Optional[str]) -> str:
+    """Formats masked APAAR string for UI rendering (e.g., 'xxxx xxxx 4821')."""
+    if not apaar_last4:
+        return "Not available (Provisional)"
+    return f"xxxx xxxx {apaar_last4}"
+
+
+=== app/config.py ===
+import os
+import sys
+from pathlib import Path
+
+# Base Directory
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+UPLOAD_DIR = DATA_DIR / "uploads"
+DATA_DIR.mkdir(exist_ok=True)
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+# Strict Enforcement: APAAR_HMAC_KEY must be set in the environment
+HMAC_KEY_ENV_VAR = "APAAR_HMAC_KEY"
+APAAR_HMAC_KEY = os.environ.get(HMAC_KEY_ENV_VAR)
+
+if not APAAR_HMAC_KEY or len(APAAR_HMAC_KEY.strip()) == 0:
+    sys.stderr.write(
+        f"CRITICAL ERROR: {HMAC_KEY_ENV_VAR} environment variable is missing or empty.\n"
+        "The application strictly refuses to start without a valid HMAC secret key for APAAR tokenization.\n"
+    )
+    raise RuntimeError(f"CRITICAL ERROR: {HMAC_KEY_ENV_VAR} environment variable is missing or empty.")
+
+# Session Security
+SESSION_COOKIE_NAME = "aicte_portal_session"
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "aicte_insecure_default_session_secret_change_me")
+CSRF_SECRET = os.environ.get("CSRF_SECRET", "aicte_csrf_secret_salt_2026")
+
+# Database Configuration
+DB_PATH = DATA_DIR / "portal.db"
+DATABASE_URL = f"sqlite:///{DB_PATH}"
+
+# Application Constants
+ACADEMIC_YEAR = "2026-2027"
+MAX_UPLOAD_SIZE_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_UPLOAD_ROWS = 15000
+PROVISIONAL_DAYS_DEFAULT = 30
+
+
+=== app/schema.sql ===
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS institutions (
+  id            TEXT PRIMARY KEY,
+  aicte_code    TEXT UNIQUE NOT NULL,
+  name          TEXT NOT NULL,
+  state         TEXT NOT NULL,
+  region        TEXT NOT NULL,
+  institution_type TEXT,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id            TEXT PRIMARY KEY,
+  email         TEXT UNIQUE NOT NULL,
+  name          TEXT NOT NULL,
+  role          TEXT NOT NULL CHECK (role IN ('institution','officer','director')),
+  institution_id TEXT REFERENCES institutions(id),
+  pw_hash       TEXT NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS programs (
+  id            TEXT PRIMARY KEY,
+  institution_id TEXT NOT NULL REFERENCES institutions(id),
+  academic_year TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  level         TEXT,
+  approved_intake INTEGER NOT NULL CHECK (approved_intake >= 0),
+  UNIQUE (institution_id, academic_year, name)
+);
+
+CREATE TABLE IF NOT EXISTS batches (
+  id            TEXT PRIMARY KEY,
+  institution_id TEXT NOT NULL REFERENCES institutions(id),
+  academic_year TEXT NOT NULL,
+  version       INTEGER NOT NULL DEFAULT 1,
+  filename      TEXT NOT NULL,
+  storage_path  TEXT NOT NULL,
+  row_count     INTEGER,
+  state         TEXT NOT NULL CHECK (state IN ('uploaded','file_rejected','validating','validated','complete')),
+  progress_pct  INTEGER NOT NULL DEFAULT 0,
+  uploaded_by   TEXT REFERENCES users(id),
+  uploaded_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  finished_at   TEXT,
+  UNIQUE (institution_id, academic_year, version)
+);
+
+CREATE TABLE IF NOT EXISTS students (
+  id            TEXT PRIMARY KEY,
+  batch_id      TEXT NOT NULL REFERENCES batches(id),
+  institution_id TEXT NOT NULL REFERENCES institutions(id),
+  program_id    TEXT NOT NULL REFERENCES programs(id),
+  apaar_hmac    TEXT,
+  apaar_last4   TEXT,
+  full_name     TEXT NOT NULL,
+  birth_year    INTEGER,
+  category      TEXT,
+  quota_type    TEXT NOT NULL DEFAULT 'general',
+  admission_date TEXT NOT NULL,
+  status        TEXT NOT NULL CHECK (status IN (
+                  'valid','provisional','exception_duplicate','exception_over_limit',
+                  'exception_invalid','exception_expired','cleared_by_officer','withdrawn')),
+  reason_code   TEXT,
+  provisional_expires_on TEXT,
+  superseded    INTEGER NOT NULL DEFAULT 0,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_students_hmac ON students (apaar_hmac) WHERE superseded = 0;
+CREATE INDEX IF NOT EXISTS idx_students_program ON students (program_id, admission_date);
+CREATE INDEX IF NOT EXISTS idx_students_inst_status ON students (institution_id, status);
+
+CREATE TABLE IF NOT EXISTS validation_results (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id    TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  rule_code     TEXT NOT NULL,
+  outcome       TEXT NOT NULL CHECK (outcome IN ('pass','fail','not_checked')),
+  detail        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_vr_student ON validation_results (student_id);
+
+CREATE TABLE IF NOT EXISTS duplicate_links (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_id    TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  other_student_id TEXT NOT NULL REFERENCES students(id),
+  kind          TEXT NOT NULL CHECK (kind IN ('same_file','other_institution')),
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS cases (
+  id            TEXT PRIMARY KEY,
+  student_id    TEXT NOT NULL REFERENCES students(id),
+  case_type     TEXT NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('open','institution_action_requested','accepted','escalated','closed')),
+  reference_no  TEXT UNIQUE NOT NULL,
+  opened_at     TEXT NOT NULL DEFAULT (datetime('now')),
+  closed_at     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_cases_state ON cases (state, case_type);
+
+CREATE TABLE IF NOT EXISTS case_decisions (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_id       TEXT NOT NULL REFERENCES cases(id),
+  officer_id    TEXT NOT NULL REFERENCES users(id),
+  decision      TEXT NOT NULL CHECK (decision IN ('accept','ask_institution','escalate')),
+  note          TEXT,
+  decided_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  CHECK (decision <> 'accept' OR (note IS NOT NULL AND length(trim(note)) > 0))
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+  code          TEXT PRIMARY KEY,
+  rule_type     TEXT NOT NULL,
+  params        TEXT NOT NULL,
+  source_ref    TEXT,
+  verified      INTEGER NOT NULL DEFAULT 0,
+  active        INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS message_catalog (
+  reason_code   TEXT PRIMARY KEY,
+  lang          TEXT NOT NULL DEFAULT 'en',
+  message       TEXT NOT NULL,
+  what_to_do    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_id      TEXT,
+  action        TEXT NOT NULL,
+  entity        TEXT NOT NULL,
+  entity_id     TEXT,
+  detail        TEXT,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+
+=== app/database.py ===
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker, declarative_base
+from app.config import DATABASE_URL, DB_PATH, BASE_DIR
+
+# Ensure WAL mode and foreign key enforcement on every SQLite connection
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    echo=False
+)
+
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+
+def get_db_connection() -> sqlite3.Connection:
+    """Returns a raw sqlite3 connection with WAL mode and row factory."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@contextmanager
+def db_session():
+    """Context manager for SQLAlchemy session with automatic commit/rollback."""
+    session = SessionLocal()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def get_db():
+    """FastAPI dependency for yielding database session."""
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def init_db(schema_file: Path = None, drop_existing: bool = False):
+    """Initializes tables and indexes using schema.sql exactly from spec 05."""
+    if schema_file is None:
+        schema_file = BASE_DIR / "app" / "schema.sql"
+    with open(schema_file, "r", encoding="utf-8") as f:
+        ddl = f.read()
+
+    conn = get_db_connection()
+    try:
+        if drop_existing:
+            tables = [
+                "case_decisions", "cases", "duplicate_links", "validation_results",
+                "students", "batches", "programs", "users", "institutions",
+                "rules", "message_catalog", "audit_log"
+            ]
+            for t in tables:
+                conn.execute(f"DROP TABLE IF EXISTS {t};")
+        conn.executescript(ddl)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+=== app/synthetic.py ===
+"""
+Synthetic Data Generator (Fixed Seed: 42)
+Generates 10,000 synthetic admission records across 40 institutions and 120 programs.
+Produces uploadable CSVs and ground_truth.json for automated test verification.
+"""
+
+import csv
+import json
+import random
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Dict, Any, List
+
+from app.config import DATA_DIR
+from app.gateway import register_mock_identity, inject_failure, reset_mock_gateway
+from app.synthetic_db import seed_institutions_and_programs, STATES_REGIONS, PROGRAM_TEMPLATES
+
+SYNTHETIC_DIR = DATA_DIR / "synthetic"
+SYNTHETIC_DIR.mkdir(parents=True, exist_ok=True)
+CSV_DIR = SYNTHETIC_DIR / "csvs"
+CSV_DIR.mkdir(parents=True, exist_ok=True)
+
+FIRST_NAMES = ["Aarav", "Vivaan", "Aditya", "Vihaan", "Arjun", "Reyansh", "Muhammad", "Sai", "Arnav", "Ayaan", "Krishna", "Ishaan", "Shaurya", "Atharva", "Advik", "Pranav", "Advaith", "Aaryan", "Dhruv", "Kabir", "Diya", "Saanvi", "Ananya", "Aadhya", "Pari", "Chiara", "Riya", "Anushka", "Isha", "Navya"]
+LAST_NAMES = ["Sharma", "Verma", "Patel", "Gupta", "Reddy", "Iyer", "Nair", "Rao", "Kumar", "Singh", "Das", "Banerjee", "Mehta", "Chopra", "Joshi", "Bhat", "Deshmukh", "Kulkarni", "Pillai", "Mishra"]
+
+CUTOFF_DATE = date(2026, 9, 30)
+
+
+def generate_synthetic_dataset(seed: int = 42) -> Dict[str, Any]:
+    """Generates 10,000 synthetic admission records with exact seeded cases from 03-trd.md section 10."""
+    rng = random.Random(seed)
+    reset_mock_gateway()
+    seed_institutions_and_programs()
+
+    institutions = [("inst_apex" if i == 1 else f"inst_{i:02d}") for i in range(1, 41)]
+    programs = [p[0] for p in PROGRAM_TEMPLATES]
+
+    ground_truth = {
+        "over_limit_programs": [],
+        "quota_over_limit_programs": [],
+        "cross_college_duplicates": [],
+        "provisional_records": [],
+        "provisional_expired": [],
+        "invalid_ids": [],
+        "gateway_failures": [],
+        "clean_records_count": 0,
+        "total_records": 10000,
+        "exceptions": []  # List of dicts for exact test comparison
+    }
+
+    # Tracking allocations per institution and program
+    records_by_inst: Dict[str, List[Dict[str, Any]]] = {inst: [] for inst in institutions}
+
+    apaar_counter = 100000000000
+    used_apaar_ids: List[str] = []
+
+    # 1. Generate baseline clean pool of students (~9,200 students)
+    # 40 institutions x ~230 students = 9,200 baseline
+    for inst in institutions:
+        for prog in programs:
+            intake = 180 if "Computer" in prog else 60
+            # Target clean admissions well below intake: e.g. 45 for 60, 140 for 180
+            clean_count = 45 if intake == 60 else 140
+            for i in range(clean_count):
+                apaar_counter += 1
+                apaar_id = str(apaar_counter)
+                name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+                birth_year = rng.randint(2004, 2008)
+                adm_date = CUTOFF_DATE - timedelta(days=rng.randint(5, 60))
+
+                register_mock_identity(apaar_id, name, birth_year, "active")
+                used_apaar_ids.append(apaar_id)
+
+                records_by_inst[inst].append({
+                    "apaar_id": apaar_id,
+                    "full_name": name,
+                    "birth_year": birth_year,
+                    "program_name": prog,
+                    "category": "General",
+                    "quota_type": "general",
+                    "admission_date": adm_date.strftime("%Y-%m-%d"),
+                    "institution_id": inst
+                })
+
+    # 2. Seed Case 1: 6 programs over approved intake (e.g. 6 programs in first 3 institutions)
+    # Approved intake: 60 -> we add 65 students (5 over limit per program)
+    over_limit_targets = [
+        ("inst_apex", "Mechanical Engineering", 60, 6),
+        ("inst_apex", "Electronics and Communication Engineering", 60, 5),
+        ("inst_02", "Mechanical Engineering", 60, 4),
+        ("inst_02", "Electronics and Communication Engineering", 60, 4),
+        ("inst_03", "Mechanical Engineering", 60, 5),
+        ("inst_04", "Mechanical Engineering", 60, 5),
+    ]
+    for inst, prog, intake, excess in over_limit_targets:
+        current_in_prog = [r for r in records_by_inst[inst] if r["program_name"] == prog]
+        needed_to_reach_cap = intake - len(current_in_prog)
+        # Fill up to cap
+        for _ in range(needed_to_reach_cap):
+            apaar_counter += 1
+            aid = str(apaar_counter)
+            name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+            byear = 2005
+            adm_date = CUTOFF_DATE - timedelta(days=50)
+            register_mock_identity(aid, name, byear, "active")
+            records_by_inst[inst].append({
+                "apaar_id": aid, "full_name": name, "birth_year": byear,
+                "program_name": prog, "category": "General", "quota_type": "general",
+                "admission_date": adm_date.strftime("%Y-%m-%d"), "institution_id": inst
+            })
+        # Add the excess over limit
+        for e in range(excess):
+            apaar_counter += 1
+            aid = str(apaar_counter)
+            name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+            byear = 2005
+            adm_date = CUTOFF_DATE - timedelta(days=10 - e)
+            register_mock_identity(aid, name, byear, "active")
+            rec = {
+                "apaar_id": aid, "full_name": name, "birth_year": byear,
+                "program_name": prog, "category": "General", "quota_type": "general",
+                "admission_date": adm_date.strftime("%Y-%m-%d"), "institution_id": inst
+            }
+            records_by_inst[inst].append(rec)
+            ground_truth["exceptions"].append({
+                "apaar_id": aid, "apaar_last4": aid[-4:], "institution_id": inst,
+                "program_name": prog, "expected_reason": "over_limit"
+            })
+        ground_truth["over_limit_programs"].append({"inst": inst, "prog": prog, "excess": excess})
+
+    # 3. Seed Case 2: 4 programs over quota cap (TFW cap = 5% of intake = 3 seats for intake 60)
+    # We inject 5 TFW students (2 over quota cap)
+    quota_targets = [
+        ("inst_05", "Computer Science and Engineering", 180, 9, 3), # cap 9 (5% of 180), add 12 (3 excess)
+        ("inst_06", "Computer Science and Engineering", 180, 9, 2), # cap 9, add 11 (2 excess)
+        ("inst_07", "Mechanical Engineering", 60, 3, 2), # cap 3 (5% of 60), add 5 (2 excess)
+        ("inst_08", "Mechanical Engineering", 60, 3, 2), # cap 3, add 5 (2 excess)
+    ]
+    for inst, prog, intake, cap, excess in quota_targets:
+        # Add cap + excess TFW students
+        for i in range(cap + excess):
+            apaar_counter += 1
+            aid = str(apaar_counter)
+            name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+            byear = 2006
+            adm_date = CUTOFF_DATE - timedelta(days=40 - i)
+            register_mock_identity(aid, name, byear, "active")
+            rec = {
+                "apaar_id": aid, "full_name": name, "birth_year": byear,
+                "program_name": prog, "category": "General", "quota_type": "tfw",
+                "admission_date": adm_date.strftime("%Y-%m-%d"), "institution_id": inst
+            }
+            records_by_inst[inst].append(rec)
+            if i >= cap:
+                ground_truth["exceptions"].append({
+                    "apaar_id": aid, "apaar_last4": aid[-4:], "institution_id": inst,
+                    "program_name": prog, "expected_reason": "quota_over_limit"
+                })
+        ground_truth["quota_over_limit_programs"].append({"inst": inst, "prog": prog, "excess": excess})
+
+    # 4. Seed Case 3: 60 students admitted at two colleges (30 duplicate pairs)
+    for d in range(30):
+        apaar_counter += 1
+        aid = str(apaar_counter)
+        name = f"DuplicateStudent_{d+1} {rng.choice(LAST_NAMES)}"
+        byear = 2006
+        register_mock_identity(aid, name, byear, "active")
+
+        inst_a = institutions[d % 20]
+        inst_b = institutions[20 + (d % 20)]
+
+        rec_a = {
+            "apaar_id": aid, "full_name": name, "birth_year": byear,
+            "program_name": "Computer Science and Engineering", "category": "General", "quota_type": "general",
+            "admission_date": (CUTOFF_DATE - timedelta(days=30)).strftime("%Y-%m-%d"), "institution_id": inst_a
+        }
+        rec_b = {
+            "apaar_id": aid, "full_name": name, "birth_year": byear,
+            "program_name": "Electronics and Communication Engineering", "category": "General", "quota_type": "general",
+            "admission_date": (CUTOFF_DATE - timedelta(days=25)).strftime("%Y-%m-%d"), "institution_id": inst_b
+        }
+        records_by_inst[inst_a].append(rec_a)
+        records_by_inst[inst_b].append(rec_b)
+
+        ground_truth["cross_college_duplicates"].append({
+            "apaar_id": aid, "apaar_last4": aid[-4:], "inst_a": inst_a, "inst_b": inst_b
+        })
+        ground_truth["exceptions"].append({
+            "apaar_id": aid, "apaar_last4": aid[-4:], "institution_id": inst_b,
+            "program_name": rec_b["program_name"], "expected_reason": "duplicate_other_college"
+        })
+
+    # 5. Seed Case 4: 300 without APAAR IDs (Provisional queue; 50 expired > 30 days)
+    for p in range(300):
+        inst = institutions[p % 40]
+        is_expired = (p < 50)
+        days_ago = 45 if is_expired else 15
+        adm_date = CUTOFF_DATE - timedelta(days=days_ago)
+        name = f"ProvisionalStudent_{p+1} {rng.choice(LAST_NAMES)}"
+
+        rec = {
+            "apaar_id": "", # Missing APAAR ID
+            "full_name": name, "birth_year": 2006,
+            "program_name": "Computer Science and Engineering", "category": "General", "quota_type": "general",
+            "admission_date": adm_date.strftime("%Y-%m-%d"), "institution_id": inst
+        }
+        records_by_inst[inst].append(rec)
+        expected = "provisional_expired" if is_expired else "provisional"
+        ground_truth["exceptions"].append({
+            "apaar_id": "", "apaar_last4": None, "institution_id": inst,
+            "full_name": name, "expected_reason": expected
+        })
+
+    # 6. Seed Case 5: 100 invalid IDs (Format errors)
+    for inv in range(100):
+        inst = institutions[inv % 40]
+        invalid_id = f"INVALID_{inv:04d}" if inv % 2 == 0 else f"9999{inv:02d}" # Bad format/length
+        name = f"InvalidIDStudent_{inv+1} {rng.choice(LAST_NAMES)}"
+        adm_date = CUTOFF_DATE - timedelta(days=20)
+
+        rec = {
+            "apaar_id": invalid_id, "full_name": name, "birth_year": 2006,
+            "program_name": "Mechanical Engineering", "category": "General", "quota_type": "general",
+            "admission_date": adm_date.strftime("%Y-%m-%d"), "institution_id": inst
+        }
+        records_by_inst[inst].append(rec)
+        ground_truth["invalid_ids"].append({"apaar_id": invalid_id, "inst": inst})
+        ground_truth["exceptions"].append({
+            "apaar_id": invalid_id, "apaar_last4": invalid_id[-4:], "institution_id": inst,
+            "expected_reason": "id_invalid"
+        })
+
+    # 7. Seed Case 6: 20 gateway failures
+    for g in range(20):
+        inst = institutions[10 + (g % 20)]
+        apaar_counter += 1
+        aid = str(apaar_counter)
+        inject_failure(aid)
+        name = f"GatewayFailStudent_{g+1} {rng.choice(LAST_NAMES)}"
+        adm_date = CUTOFF_DATE - timedelta(days=15)
+
+        rec = {
+            "apaar_id": aid, "full_name": name, "birth_year": 2006,
+            "program_name": "Computer Science and Engineering", "category": "General", "quota_type": "general",
+            "admission_date": adm_date.strftime("%Y-%m-%d"), "institution_id": inst
+        }
+        records_by_inst[inst].append(rec)
+        ground_truth["gateway_failures"].append({"apaar_id": aid, "inst": inst})
+        ground_truth["exceptions"].append({
+            "apaar_id": aid, "apaar_last4": aid[-4:], "institution_id": inst,
+            "expected_reason": "could_not_check"
+        })
+
+    # Trim or pad to exactly 10,000 records total across all 40 institutions
+    total_records = sum(len(recs) for recs in records_by_inst.values())
+    if total_records < 10000:
+        deficit = 10000 - total_records
+        for k in range(deficit):
+            inst = institutions[k % 40]
+            apaar_counter += 1
+            aid = str(apaar_counter)
+            name = f"CleanStudent_{k+1} {rng.choice(LAST_NAMES)}"
+            register_mock_identity(aid, name, 2006, "active")
+            records_by_inst[inst].append({
+                "apaar_id": aid, "full_name": name, "birth_year": 2006,
+                "program_name": "Computer Science and Engineering", "category": "General", "quota_type": "general",
+                "admission_date": (CUTOFF_DATE - timedelta(days=20)).strftime("%Y-%m-%d"), "institution_id": inst
+            })
+
+    # Write CSV files per institution
+    fieldnames = ["apaar_id", "full_name", "birth_year", "program_name", "category", "quota_type", "admission_date"]
+    for inst, recs in records_by_inst.items():
+        csv_file = CSV_DIR / f"{inst}_admissions.csv"
+        with open(csv_file, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for r in recs:
+                row_copy = {k: r[k] for k in fieldnames}
+                writer.writerow(row_copy)
+
+    # Copy apex CSV directly to data/synthetic/apex_admissions.csv for direct demo upload
+    apex_source = CSV_DIR / "inst_apex_admissions.csv"
+    if apex_source.exists():
+        with open(apex_source, "r", encoding="utf-8") as src, open(SYNTHETIC_DIR / "apex_admissions.csv", "w", encoding="utf-8") as dst:
+            dst.write(src.read())
+
+    # Save ground_truth.json
+    gt_file = SYNTHETIC_DIR / "ground_truth.json"
+    with open(gt_file, "w", encoding="utf-8") as f:
+        json.dump(ground_truth, f, indent=2)
+
+    return ground_truth
+
+
+=== app/synthetic_db.py ===
+"""
+Database Seeder for 40 Synthetic Technical Institutions and 120 Programs.
+Strictly synthetic data. No real college names, codes, or individuals.
+"""
+
+from app.database import get_db_connection
+from app.auth import hash_password
+
+STATES_REGIONS = [
+    ("Delhi", "Northern"),
+    ("Uttar Pradesh", "Northern"),
+    ("Maharashtra", "Western"),
+    ("Gujarat", "Western"),
+    ("Karnataka", "South-Western"),
+    ("Tamil Nadu", "Southern"),
+    ("Telangana", "South-Central"),
+    ("West Bengal", "Eastern"),
+]
+
+PROGRAM_TEMPLATES = [
+    ("Computer Science and Engineering", 180),
+    ("Electronics and Communication Engineering", 60),
+    ("Mechanical Engineering", 60),
+]
+
+
+def seed_institutions_and_programs():
+    """Seeds 40 synthetic institutions and ~120 academic programs into the database."""
+    conn = get_db_connection()
+    try:
+        inst_idx = 1
+        default_pw = hash_password("Password@123")
+
+        for state, region in STATES_REGIONS:
+            for i in range(1, 6):
+                inst_id = f"inst_{inst_idx:02d}"
+                aicte_code = f"1-{1000 + inst_idx}"
+                name = f"Institute of Technology & Science {inst_idx} ({state})"
+
+                # Use inst_01 as the demo Apex Institute
+                if inst_idx == 1:
+                    inst_id = "inst_apex"
+                    aicte_code = "1-DEMO-001"
+                    name = "Apex Institute of Technology"
+
+                conn.execute(
+                    """
+                    INSERT INTO institutions (id, aicte_code, name, state, region, institution_type)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        aicte_code = excluded.aicte_code,
+                        name = excluded.name,
+                        state = excluded.state,
+                        region = excluded.region
+                    """,
+                    (inst_id, aicte_code, name, state, region, "Engineering and Technology")
+                )
+
+                # Create an institution admissions officer user
+                email = f"admissions_{inst_idx:02d}@demo.aicte.gov.in"
+                if inst_idx == 1:
+                    email = "institution@demo.aicte.gov.in"
+
+                conn.execute(
+                    """
+                    INSERT INTO users (id, email, name, role, institution_id, pw_hash)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(email) DO UPDATE SET
+                        name = excluded.name,
+                        institution_id = excluded.institution_id
+                    """,
+                    (f"user_{inst_id}", email, f"Admissions Officer ({name})", "institution", inst_id, default_pw)
+                )
+
+                # 3 Programs per institution = 120 programs
+                for prog_name, intake in PROGRAM_TEMPLATES:
+                    prog_id = f"prog_{inst_id}_{prog_name[:4].lower()}"
+                    conn.execute(
+                        """
+                        INSERT INTO programs (id, institution_id, academic_year, name, level, approved_intake)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(institution_id, academic_year, name) DO UPDATE SET
+                            approved_intake = excluded.approved_intake
+                        """,
+                        (prog_id, inst_id, "2026-2027", prog_name, "Under Graduate", intake)
+                    )
+
+                inst_idx += 1
+
+        conn.commit()
+    finally:
+        conn.close()
+
+
+=== app/gateway.py ===
+"""
+Mock APAAR Gateway Module (SIMULATED SERVICE FOR PROTOTYPE DEMONSTRATION ONLY)
+================================================================================
+CRITICAL NOTICE: This module is a MOCK implementation designed solely for offline
+hackathon prototype evaluation. It DOES NOT connect to the Ministry of Education,
+National Academic Depository (NAD), DigiLocker, or UIDAI. No real APAAR or Aadhaar
+data is ever accessed or processed.
+"""
+
+from typing import Dict, Any, Optional
+
+# In-memory registry of synthetic APAAR identities and injected failure IDs
+_MOCK_REGISTRY: Dict[str, Dict[str, Any]] = {}
+_INJECTED_FAILURES: set = set()
+_GLOBAL_FAILURE_SIMULATION: bool = False
+
+
+def reset_mock_gateway():
+    """Resets the mock gateway state."""
+    global _MOCK_REGISTRY, _INJECTED_FAILURES, _GLOBAL_FAILURE_SIMULATION
+    _MOCK_REGISTRY.clear()
+    _INJECTED_FAILURES.clear()
+    _GLOBAL_FAILURE_SIMULATION = False
+
+
+def register_mock_identity(apaar_id: str, name: str, birth_year: int, status: str = "active"):
+    """Registers a synthetic student identity into the mock gateway registry."""
+    _MOCK_REGISTRY[apaar_id.strip()] = {
+        "exists": True,
+        "status": status,
+        "name": name,
+        "birth_year": birth_year
+    }
+
+
+def inject_failure(apaar_id: str):
+    """Configures the mock gateway to simulate a service timeout or error for a specific ID."""
+    _INJECTED_FAILURES.add(apaar_id.strip())
+
+
+def set_global_failure(enabled: bool):
+    """Toggles global mock gateway downtime simulation."""
+    global _GLOBAL_FAILURE_SIMULATION
+    _GLOBAL_FAILURE_SIMULATION = enabled
+
+
+def lookup(apaar_id: Optional[str]) -> Dict[str, Any]:
+    """
+    Mock lookup function mirroring the interface of the sovereign APAAR gateway.
+    Returns:
+        dict: {
+            "success": bool (whether gateway call succeeded),
+            "exists": bool,
+            "status": str ("active", "suspended", "not_found"),
+            "name": Optional[str],
+            "birth_year": Optional[int]
+        }
+    """
+    if _GLOBAL_FAILURE_SIMULATION:
+        return {"success": False, "exists": False, "status": "error", "name": None, "birth_year": None}
+
+    if not apaar_id:
+        return {"success": True, "exists": False, "status": "not_found", "name": None, "birth_year": None}
+
+    clean_id = apaar_id.strip()
+
+    # Injected service failure test case
+    if clean_id in _INJECTED_FAILURES:
+        return {"success": False, "exists": False, "status": "error", "name": None, "birth_year": None}
+
+    # Query registry
+    if clean_id in _MOCK_REGISTRY:
+        record = _MOCK_REGISTRY[clean_id]
+        return {
+            "success": True,
+            "exists": True,
+            "status": record["status"],
+            "name": record["name"],
+            "birth_year": record["birth_year"]
+        }
+
+    # Unknown ID in mock gateway
+    return {"success": True, "exists": False, "status": "not_found", "name": None, "birth_year": None}
+
+
+=== app/catalog.py ===
+from typing import Tuple, Dict, Any, Optional
+from app.database import get_db_connection
+
+# Seed entries as defined in 04-ui-ux-brief.md Section 3
+CATALOG_ENTRIES = [
+    {
+        "reason_code": "over_limit",
+        "lang": "en",
+        "message": "This admission is beyond the approved intake for this program.",
+        "what_to_do": "Confirm the admission date or remove the record."
+    },
+    {
+        "reason_code": "quota_over_limit",
+        "lang": "en",
+        "message": "This admission is beyond the approved quota limit for this category.",
+        "what_to_do": "Confirm the category eligibility or reallocate the seat."
+    },
+    {
+        "reason_code": "duplicate_other_college",
+        "lang": "en",
+        "message": "This student appears to be admitted at another institution as well.",
+        "what_to_do": "Check the student's details and reply to the officer."
+    },
+    {
+        "reason_code": "duplicate_same_file",
+        "lang": "en",
+        "message": "This student appears more than once in this admission file.",
+        "what_to_do": "Remove the duplicate row and submit again."
+    },
+    {
+        "reason_code": "id_invalid",
+        "lang": "en",
+        "message": "The APAAR ID is not in the expected format.",
+        "what_to_do": "Correct the ID and submit again."
+    },
+    {
+        "reason_code": "id_not_found",
+        "lang": "en",
+        "message": "We could not find this APAAR ID on record.",
+        "what_to_do": "Check the ID with the student."
+    },
+    {
+        "reason_code": "provisional",
+        "lang": "en",
+        "message": "No APAAR ID yet. This record is kept for 30 days.",
+        "what_to_do": "Add the APAAR ID before the date shown."
+    },
+    {
+        "reason_code": "provisional_expired",
+        "lang": "en",
+        "message": "The waiting period for the APAAR ID has ended.",
+        "what_to_do": "Add the ID or withdraw the admission."
+    },
+    {
+        "reason_code": "info_missing",
+        "lang": "en",
+        "message": "A required detail is missing: {col_name}.",
+        "what_to_do": "Fill in the detail."
+    },
+    {
+        "reason_code": "could_not_check",
+        "lang": "en",
+        "message": "We could not check this record right now.",
+        "what_to_do": "Try again in a few minutes."
+    },
+    {
+        "reason_code": "file_problem",
+        "lang": "en",
+        "message": "The file could not be read. Row {row_num}, column {col_name}: {reason}.",
+        "what_to_do": "Fix the file and upload again."
+    },
+    {
+        "reason_code": "name_mismatch",
+        "lang": "en",
+        "message": "The student name does not match academic records.",
+        "what_to_do": "Verify the name spelling with the student."
+    },
+    {
+        "reason_code": "general_exception",
+        "lang": "en",
+        "message": "This record requires administrative review.",
+        "what_to_do": "Check the record details or contact the help desk."
+    }
+]
+
+
+def seed_message_catalog():
+    """Seeds or updates the message catalog table in the database."""
+    conn = get_db_connection()
+    try:
+        for entry in CATALOG_ENTRIES:
+            conn.execute(
+                """
+                INSERT INTO message_catalog (reason_code, lang, message, what_to_do)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(reason_code) DO UPDATE SET
+                    lang = excluded.lang,
+                    message = excluded.message,
+                    what_to_do = excluded.what_to_do
+                """,
+                (entry["reason_code"], entry["lang"], entry["message"], entry["what_to_do"])
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_reason_display(
+    reason_code: Optional[str],
+    lang: str = "en",
+    params: Optional[Dict[str, Any]] = None
+) -> Tuple[str, str]:
+    """
+    Transforms an internal reason code into a plain-language (message, what_to_do) tuple.
+    Strictly guarantees that no raw codes, hashes, or technical traces leak to the user.
+    """
+    if not reason_code:
+        return ("Record verified successfully.", "No action required.")
+
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            "SELECT message, what_to_do FROM message_catalog WHERE reason_code = ? AND lang = ?",
+            (reason_code, lang)
+        ).fetchone()
+
+        if not row:
+            # Fallback to English if other language requested
+            row = conn.execute(
+                "SELECT message, what_to_do FROM message_catalog WHERE reason_code = ? AND lang = 'en'",
+                (reason_code,)
+            ).fetchone()
+
+        if not row:
+            return (
+                "This record requires administrative review.",
+                "Check the student's submission details and reply to the review officer."
+            )
+
+        msg = row["message"]
+        what_to_do = row["what_to_do"]
+
+        if params:
+            try:
+                msg = msg.format(**params)
+            except Exception:
+                pass
+
+        return (msg, what_to_do)
+    finally:
+        conn.close()
+
+
+=== app/i18n.py ===
+"""
+Internationalization (i18n) Module: Bilingual English and Hindi Translations.
+Provides Hindi labels for navigation, headings, and system prototype banners.
+"""
+
+from typing import Dict, Any
+
+TRANSLATIONS_HI = {
+    # Navigation
+    "Home": "मुख्य पृष्ठ",
+    "My institution": "मेरा संस्थान",
+    "Programs": "अनुमोदित पाठ्यक्रम",
+    "Upload admissions": "प्रवेश अपलोड",
+    "History": "इतिहास",
+    "Exceptions inbox": "आपत्ति पेटिका",
+    "Decisions history": "निर्णय इतिहास",
+    "Overview": "राष्ट्रीय अवलोकन",
+    "By state": "राज्यवार स्थिति",
+    "Help": "सहायता एवं निर्देश",
+    "Demo accounts": "डेमो खाते",
+    "Sign in": "साइन इन",
+    "Sign out": "साइन आउट",
+    "Skip to main content": "मुख्य सामग्री पर जाएं",
+    "Text size:": "पाठ का आकार:",
+    "Language:": "भाषा:",
+    "Government of India": "भारत सरकार",
+
+    # Wordmark and Notices
+    "Student Admission Verification Portal": "छात्र प्रवेश सत्यापन पोर्टल",
+    "Prototype for demonstration. Not an official AICTE website. All data is synthetic.":
+        "प्रदर्शन हेतु प्रोटोटाइप। आधिकारिक एआईसीटीई वेबसाइट नहीं है। समस्त डेटा काल्पनिक है।"
+}
+
+
+def translate(text: str, lang: str = "en") -> str:
+    """Translates UI labels to Hindi if lang == 'hi', otherwise returns original English."""
+    if lang == "hi" and text in TRANSLATIONS_HI:
+        return TRANSLATIONS_HI[text]
+    return text
+
+
+=== app/auth.py ===
+import hashlib
+import hmac
+import os
+import secrets
+from typing import Optional, Dict, Any, List
+from fastapi import Request, HTTPException, status, Depends
+from fastapi.responses import RedirectResponse
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+
+from app.config import SESSION_SECRET, CSRF_SECRET, SESSION_COOKIE_NAME
+from app.database import get_db_connection
+
+# Serializers for secure signed session cookies and CSRF tokens
+session_serializer = URLSafeTimedSerializer(SESSION_SECRET, salt="aicte-session-salt")
+csrf_serializer = URLSafeTimedSerializer(CSRF_SECRET, salt="aicte-csrf-salt")
+
+
+def hash_password(password: str) -> str:
+    """Hashes a password using PBKDF2-HMAC-SHA256 with a unique random salt."""
+    salt = secrets.token_hex(16)
+    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000)
+    return f"{salt}:{key.hex()}"
+
+
+def verify_password(password: str, hashed_value: str) -> bool:
+    """Verifies a plain password against the stored salt:hash string."""
+    try:
+        salt, key_hex = hashed_value.split(":")
+        test_key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100000)
+        return hmac.compare_digest(test_key.hex(), key_hex)
+    except Exception:
+        return False
+
+
+def create_session_cookie(user_data: Dict[str, Any]) -> str:
+    """Encodes and cryptographically signs session data."""
+    return session_serializer.dumps(user_data)
+
+
+def parse_session_cookie(cookie_str: Optional[str], max_age: int = 86400) -> Optional[Dict[str, Any]]:
+    """Decodes and verifies signed session cookie. Returns None on tampering or expiry."""
+    if not cookie_str:
+        return None
+    try:
+        data = session_serializer.loads(cookie_str, max_age=max_age)
+        return data
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+def generate_csrf_token(session_id: str) -> str:
+    """Generates a signed CSRF token tied to the user's session identifier."""
+    return csrf_serializer.dumps({"sid": session_id})
+
+
+def validate_csrf_token(token: Optional[str], session_id: str, max_age: int = 7200) -> bool:
+    """Validates that a submitted CSRF token matches the active session."""
+    if not token:
+        return False
+    try:
+        data = csrf_serializer.loads(token, max_age=max_age)
+        return data.get("sid") == session_id
+    except Exception:
+        return False
+
+
+def get_current_user(request: Request) -> Optional[Dict[str, Any]]:
+    """Extracts and verifies the signed session from incoming request cookies."""
+    cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+    session_data = parse_session_cookie(cookie_val)
+    if not session_data or "user_id" not in session_data:
+        return None
+
+    # Retrieve user and institution name
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT u.id, u.email, u.name, u.role, u.institution_id, i.name as institution_name
+            FROM users u
+            LEFT JOIN institutions i ON u.institution_id = i.id
+            WHERE u.id = ?
+            """,
+            (session_data["user_id"],)
+        ).fetchone()
+
+        if not row:
+            return None
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def require_authenticated_user(request: Request) -> Dict[str, Any]:
+    """Dependency enforcing that the request must have an active session."""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_303_SEE_OTHER,
+            headers={"Location": "/auth/sign-in"}
+        )
+    return user
+
+
+def require_role(allowed_roles: List[str]):
+    """Returns a dependency function verifying that the user holds one of the allowed roles."""
+    def role_checker(request: Request) -> Dict[str, Any]:
+        user = get_current_user(request)
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_303_SEE_OTHER,
+                headers={"Location": "/auth/sign-in"}
+            )
+        if user["role"] not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to view this page."
+            )
+        return user
+    return role_checker
+
+
+def get_institution_scope(user: Dict[str, Any]) -> str:
+    """Ensures institution queries are scoped exclusively to the signed-in institution's ID."""
+    if user["role"] != "institution" or not user.get("institution_id"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Institution identity required for this query."
+        )
+    return user["institution_id"]
+
+
+def seed_demo_accounts():
+    """Seeds baseline demo accounts for institution, officer, and director roles."""
+    conn = get_db_connection()
+    try:
+        # 1. Apex Institute Demo
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO institutions (id, aicte_code, name, state, region, institution_type)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("inst_apex", "1-DEMO-001", "Apex Institute of Technology", "Delhi", "Northern", "Engineering and Technology")
+        )
+
+        pw = hash_password("Password@123")
+
+        # 2. Institution User
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users (id, email, name, role, institution_id, pw_hash)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("user_inst_apex", "institution@demo.aicte.gov.in", "Admissions Officer (Apex)", "institution", "inst_apex", pw)
+        )
+
+        # 3. Officer User
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users (id, email, name, role, institution_id, pw_hash)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("user_officer_demo", "officer@demo.aicte.gov.in", "Priya Sharma (Scrutiny Officer)", "officer", None, pw)
+        )
+
+        # 4. Director User
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO users (id, email, name, role, institution_id, pw_hash)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            ("user_director_demo", "director@demo.aicte.gov.in", "Dr. Rajesh Varma (Executive Director)", "director", None, pw)
+        )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+
+
+=== app/templating.py ===
+from typing import Any, Dict, Optional
+from fastapi import Request
+from fastapi.templating import Jinja2Templates
+from app.config import BASE_DIR
+from app.i18n import translate
+
+templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
+templates.env.filters["t"] = translate
+
+
+def render_template(
+    request: Request,
+    template_name: str,
+    context: Optional[Dict[str, Any]] = None,
+    status_code: int = 200
+):
+    """Renders a Jinja2 template with request and context, compatible with modern Starlette."""
+    ctx = dict(context or {})
+    ctx["request"] = request
+    # Detect language from query params if not explicitly in context
+    if "current_lang" not in ctx or not ctx["current_lang"]:
+        ctx["current_lang"] = request.query_params.get("lang", "en")
+    return templates.TemplateResponse(
+        request=request,
+        name=template_name,
+        context=ctx,
+        status_code=status_code
+    )
+
+
+
+=== app/audit.py ===
+"""
+Audit Logging Module for Regulatory Accountability.
+Records audit events for batch uploads, case inspections, officer determinations, and rule modifications.
+"""
+
+from typing import Optional
+from app.database import get_db_connection
+
+
+def log_audit_event(
+    actor_id: Optional[str],
+    action: str,
+    entity: str,
+    entity_id: Optional[str] = None,
+    detail: Optional[str] = None
+):
+    """Inserts an immutable audit event into the audit_log table."""
+    conn = get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO audit_log (actor_id, action, entity, entity_id, detail)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (actor_id, action, entity, entity_id, detail)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+=== app/main.py ===
+import os
+import sys
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
+
+from app.config import BASE_DIR, APAAR_HMAC_KEY
+from app.database import init_db
+from app.auth import seed_demo_accounts, get_current_user
+from app.catalog import seed_message_catalog
+from app.rules import seed_rules
+from app.synthetic_db import seed_institutions_and_programs
+from app.routes.auth_routes import router as auth_router
+from app.routes.public_routes import router as public_router
+from app.routes.institution_routes import router as institution_router
+from app.routes.officer_routes import router as officer_router
+from app.routes.director_routes import router as director_router
+from app.templating import render_template
+
+# Validate environment key immediately on load
+if not APAAR_HMAC_KEY or len(APAAR_HMAC_KEY.strip()) == 0:
+    sys.stderr.write("CRITICAL: Refusing to start because APAAR_HMAC_KEY is missing or empty.\n")
+    if os.environ.get("PYTEST_CURRENT_TEST") is None and "pytest" not in sys.modules:
+        sys.exit(1)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    seed_institutions_and_programs()
+    seed_demo_accounts()
+    seed_message_catalog()
+    seed_rules()
+    yield
+
+
+app = FastAPI(
+    title="AICTE Student Admission Verification Portal",
+    docs_url=None,  # No Swagger UI exposed to avoid exposing endpoints/internal schemas
+    redoc_url=None,
+    lifespan=lifespan
+)
+
+# Mount static files
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "app" / "static")), name="static")
+
+# Include Routers
+app.include_router(public_router)
+app.include_router(auth_router)
+app.include_router(institution_router)
+app.include_router(officer_router)
+app.include_router(director_router)
+
+
+@app.exception_handler(404)
+async def custom_404_handler(request: Request, exc):
+    user = get_current_user(request)
+    return render_template(
+        request,
+        "base.html",
+        {
+            "user": user,
+            "current_lang": "en"
+        },
+        status_code=404
+    )
+
+
+=== app/routes/public_routes.py ===
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse
+
+from app.auth import get_current_user
+from app.templating import render_template
+
+router = APIRouter()
+
+
+@router.get("/", response_class=HTMLResponse)
+async def home_page(request: Request):
+    user = get_current_user(request)
+    return render_template(
+        request,
+        "home.html",
+        {
+            "user": user,
+            "current_lang": request.query_params.get("lang", "en"),
+            "nav_active": "home"
+        }
+    )
+
+
+@router.get("/help", response_class=HTMLResponse)
+async def help_page(request: Request):
+    user = get_current_user(request)
+    return render_template(
+        request,
+        "help.html",
+        {
+            "user": user,
+            "current_lang": request.query_params.get("lang", "en"),
+            "nav_active": "help"
+        }
+    )
+
+

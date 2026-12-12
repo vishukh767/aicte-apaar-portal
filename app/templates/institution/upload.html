@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+
+{% block title %}Upload Admissions - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Upload admissions</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 700px;">
+  <h1>Upload Student Admission Records</h1>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    Submit admitted students for Academic Year {{ academic_year }}. The file must be in standard CSV format conforming to the AICTE template.
+  </p>
+
+  {% if error_message %}
+    <div class="alert alert-error" role="alert">
+      <strong>File verification stopped:</strong> {{ error_message }}
+    </div>
+  {% endif %}
+
+  <div style="margin-bottom: 1.5rem; padding: 1rem; background-color: #f9fafb; border: 1px solid var(--border-color);">
+    <h3 style="margin-top: 0; font-size: 1rem; color: var(--navy);">Preparation Steps</h3>
+    <ul style="margin-left: 1.25rem; font-size: 0.9375rem; color: #374151;">
+      <li>Maximum file size: 15 MB (up to 15,000 records).</li>
+      <li>File format: Comma-separated values (.csv) with UTF-8 encoding.</li>
+      <li>Do not alter header names. Leave the APAAR ID column blank only for provisional counseling admissions.</li>
+    </ul>
+    <p style="margin-top: 0.75rem; margin-bottom: 0; display: flex; gap: 0.5rem; flex-wrap: wrap;">
+      <a href="/institution/template" class="btn btn-secondary" style="font-size: 0.875rem;">Download Blank CSV Template</a>
+      <a href="/institution/demo-file" class="btn btn-secondary" style="font-size: 0.875rem;">📥 Download Demo Admissions File</a>
+    </p>
+  </div>
+
+  <form method="post" action="/institution/upload" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-group">
+      <label for="admission_file" class="form-label">Select Admission CSV File</label>
+      <div class="field-hint">Choose your compiled institutional admission file from your computer</div>
+      <input type="file" id="admission_file" name="file" accept=".csv" required>
+    </div>
+
+    <div class="btn-group">
+      <button type="submit" class="btn btn-primary">Check file</button>
+      <a href="/institution/my-institution" class="btn btn-secondary">Cancel</a>
+    </div>
+  </form>
+
+  <div style="margin-top: 2rem; padding: 1.25rem; background-color: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 4px;">
+    <h4 style="margin-top: 0; color: #065f46; font-size: 0.95rem;">⚡ Instant Demo Ingestion (Evaluator Video Mode)</h4>
+    <p style="font-size: 0.875rem; color: #047857; margin-bottom: 0.75rem;">
+      Load and validate the 289 pre-compiled admission records for Apex Institute of Technology with a single click.
+    </p>
+    <form method="post" action="/institution/quick-demo-upload">
+      <button type="submit" class="btn btn-primary" style="background-color: #059669; border-color: #059669;">
+        Load & Validate Apex Demo Records (289 Rows)
+      </button>
+    </form>
+  </div>
+</div>
+{% endblock %}

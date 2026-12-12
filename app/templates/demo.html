@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block title %}Demo Accounts - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Demo accounts</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Prototype Demonstration Accounts</h1>
+
+  {% if reset_success %}
+    <div class="alert alert-success" role="alert" style="margin-bottom: 1.5rem;">
+      <strong>Demo State Reset Successfully!</strong> Apex Institute has been reset to an unsubmitted state, the sovereign mock gateway is primed, and sample duplicate cases are loaded in the Scrutiny Officer inbox. You are ready to record.
+    </div>
+  {% endif %}
+
+  <!-- Video Recording Quick Controls -->
+  <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; padding: 1.25rem; margin-bottom: 2rem; border-radius: 4px;">
+    <h3 style="margin-top: 0; color: #166534; font-size: 1.05rem;">🎬 Video Recording Controls</h3>
+    <p style="font-size: 0.875rem; color: #15803d; margin-bottom: 1rem;">
+      Use these buttons to prepare your recording environment for a fresh walkthrough take:
+    </p>
+    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+      <form method="post" action="/demo/reset-for-recording" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-primary" style="background-color: #15803d; border-color: #15803d; font-size: 0.875rem;">
+          🔄 Reset Apex Demo State (Fresh Take)
+        </button>
+      </form>
+      <a href="/demo/sample-csv" class="btn btn-secondary" style="font-size: 0.875rem;">
+        📥 Download Apex Demo CSV (289 Rows)
+      </a>
+    </div>
+  </div>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    This prototype operates entirely on synthetic data. Switch between the 3 key personas below to demonstrate the end-to-end ingestion and governance workflow:
+  </p>
+
+  <div style="display: flex; flex-direction: column; gap: 1.5rem; margin-bottom: 2rem;">
+    <!-- Institution Role -->
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background: #ffffff;">
+      <h2 style="margin-top: 0; color: var(--navy); font-size: 1.2rem;">1. Institution Admissions Officer</h2>
+      <p style="font-size: 0.9375rem; color: #374151; margin-bottom: 0.75rem;">
+        Role: <strong>institution</strong> | Institution: <strong>Apex Institute of Technology (New Delhi)</strong><br>
+        Email: <code>institution@demo.aicte.gov.in</code> | Password: <code>Password@123</code>
+      </p>
+      <p style="font-size: 0.875rem; color: #4b5563; margin-bottom: 1rem;">
+        Permissions: View approved programs, upload admission CSV files, view validation results, edit records, and track submission history. Scoped strictly to Apex Institute.
+      </p>
+      <form method="post" action="/demo/switch-role" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="institution">
+        <button type="submit" class="btn btn-primary">Switch to Institution Officer</button>
+      </form>
+    </div>
+
+    <!-- Officer Role -->
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background: #ffffff;">
+      <h2 style="margin-top: 0; color: var(--navy); font-size: 1.2rem;">2. AICTE Scrutiny Officer</h2>
+      <p style="font-size: 0.9375rem; color: #374151; margin-bottom: 0.75rem;">
+        Role: <strong>officer</strong> | Name: <strong>Priya Sharma</strong><br>
+        Email: <code>officer@demo.aicte.gov.in</code> | Password: <code>Password@123</code>
+      </p>
+      <p style="font-size: 0.875rem; color: #4b5563; margin-bottom: 1rem;">
+        Permissions: Access the exceptions inbox, inspect flagged duplicate enrollments across colleges, review quota excesses, and record official decisions with mandatory justification notes.
+      </p>
+      <form method="post" action="/demo/switch-role" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="officer">
+        <button type="submit" class="btn btn-primary">Switch to AICTE Officer</button>
+      </form>
+    </div>
+
+    <!-- Director Role -->
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background: #ffffff;">
+      <h2 style="margin-top: 0; color: var(--navy); font-size: 1.2rem;">3. AICTE Executive Director</h2>
+      <p style="font-size: 0.9375rem; color: #374151; margin-bottom: 0.75rem;">
+        Role: <strong>director</strong> | Name: <strong>Dr. Rajesh Varma</strong><br>
+        Email: <code>director@demo.aicte.gov.in</code> | Password: <code>Password@123</code>
+      </p>
+      <p style="font-size: 0.875rem; color: #4b5563; margin-bottom: 1rem;">
+        Permissions: View state-level aggregate compliance, submission numbers, and exception totals. Strict privacy boundary: the director role has zero access to individual student records.
+      </p>
+      <form method="post" action="/demo/switch-role" style="display: inline;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="director">
+        <button type="submit" class="btn btn-primary">Switch to Executive Director</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

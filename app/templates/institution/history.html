@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}Submission History - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>History</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Submission & Batch History</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Complete audit history of all admission batch uploads for Academic Year {{ academic_year }}. Earlier versions are superseded when new files are processed.
+</p>
+
+{% if batches | length == 0 %}
+  <div class="alert alert-info">
+    No files have been submitted yet. Go to <a href="/institution/upload" style="color: var(--navy); font-weight: bold;">Upload admissions</a> to submit your first batch.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Version</th>
+        <th scope="col">File Name</th>
+        <th scope="col">Uploaded At</th>
+        <th scope="col">Records</th>
+        <th scope="col">Verification Status</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in batches %}
+        <tr>
+          <td><strong>Version {{ b.version }}</strong></td>
+          <td>{{ b.filename }}</td>
+          <td>{{ b.uploaded_at }}</td>
+          <td>{{ b.row_count }} records</td>
+          <td>
+            {% if b.state == 'complete' %}
+              <span class="status-badge status-cleared">All records clear</span>
+            {% elif b.state == 'validated' %}
+              <span class="status-badge status-action">Exceptions flagged</span>
+            {% elif b.state == 'file_rejected' %}
+              <span class="status-badge status-action">File rejected</span>
+            {% else %}
+              <span class="status-badge status-waiting">In progress</span>
+            {% endif %}
+          </td>
+          <td>
+            <a href="/institution/results/{{ b.id }}" style="color: var(--navy); font-weight: bold; text-decoration: none;">View results</a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="{{ current_lang | default('en') }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AICTE Student Admission Verification Portal{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  {% block head_extra %}{% endblock %}
+</head>
+<body class="text-size-md">
+  <a href="#main-content" class="skip-link">{{ 'Skip to main content' | t(current_lang) }}</a>
+
+  <!-- 1. Top Strip (APAAR Government of India Bar) -->
+  <div class="top-strip" role="region" aria-label="Accessibility and preferences">
+    <div class="top-strip-inner">
+      <div class="top-left">
+        <svg class="flag-icon" width="20" height="14" viewBox="0 0 20 14" aria-hidden="true">
+          <rect width="20" height="4.67" fill="#FF9933"/>
+          <rect y="4.67" width="20" height="4.67" fill="#FFFFFF"/>
+          <rect y="9.34" width="20" height="4.67" fill="#138808"/>
+          <circle cx="10" cy="7" r="1.8" fill="#000080"/>
+        </svg>
+        <span class="govt-label">{{ 'Government of India' | t(current_lang) }}</span>
+      </div>
+      <div class="top-controls">
+        <span class="ctrl-label">{{ 'Text size:' | t(current_lang) }}</span>
+        <button type="button" class="btn-text-size" data-size="sm" aria-label="Small text">A-</button>
+        <button type="button" class="btn-text-size" data-size="md" aria-label="Normal text">A</button>
+        <button type="button" class="btn-text-size" data-size="lg" aria-label="Large text">A+</button>
+        <span class="top-divider" aria-hidden="true">|</span>
+        <span class="ctrl-label">{{ 'Language:' | t(current_lang) }}</span>
+        <a href="?lang=en" class="lang-link {% if current_lang != 'hi' %}active{% endif %}">English</a>
+        <a href="?lang=hi" class="lang-link {% if current_lang == 'hi' %}active{% endif %}">हिन्दी</a>
+        <span class="top-divider" aria-hidden="true">|</span>
+        {% if user %}
+          <span class="user-chip">{{ user.name }} ({{ user.role | capitalize }})</span>
+          <a href="/auth/sign-out" class="auth-link">{{ 'Sign out' | t(current_lang) }}</a>
+        {% else %}
+          <a href="/auth/sign-in" class="auth-link">{{ 'Sign in' | t(current_lang) }}</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. Prototype Notice -->
+  <div class="prototype-notice" role="alert">
+    {{ 'Prototype for demonstration. Not an official AICTE website. All data is synthetic.' | t(current_lang) }}
+  </div>
+
+  <!-- 3. Header with APAAR Branding -->
+  <header class="site-header" role="banner">
+    <div class="header-inner">
+      <div class="header-brand-wrap">
+        <div class="ministry-block">
+          <span class="min-hi">शिक्षा मंत्रालय</span>
+          <span class="min-en">MINISTRY OF EDUCATION</span>
+        </div>
+        <div class="brand-divider" aria-hidden="true"></div>
+        <div class="apaar-block">
+          <div class="apaar-title">APAAR</div>
+          <div class="apaar-badge">ONE NATION, ONE STUDENT ID</div>
+        </div>
+        <div class="brand-divider" aria-hidden="true"></div>
+        <a href="/" class="site-title">{{ 'Student Admission Verification Portal' | t(current_lang) }}</a>
+      </div>
+      <div class="user-info">
+        {% if user and user.institution_name %}
+          <span class="inst-badge">{{ user.institution_name }}</span>
+        {% elif user %}
+          <span class="inst-badge">AICTE Administrative Portal</span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <!-- 4. Navigation -->
+  <nav class="site-nav" role="navigation" aria-label="Main menu">
+    <div class="nav-inner">
+      <a href="/" class="{% if nav_active == 'home' %}active{% endif %}">{{ 'Home' | t(current_lang) }}</a>
+      {% if user and user.role == 'institution' %}
+        <a href="/institution/my-institution" class="{% if nav_active == 'my-institution' %}active{% endif %}">{{ 'My institution' | t(current_lang) }}</a>
+        <a href="/institution/programs" class="{% if nav_active == 'programs' %}active{% endif %}">{{ 'Programs' | t(current_lang) }}</a>
+        <a href="/institution/upload" class="{% if nav_active == 'upload' %}active{% endif %}">{{ 'Upload admissions' | t(current_lang) }}</a>
+        <a href="/institution/history" class="{% if nav_active == 'history' %}active{% endif %}">{{ 'History' | t(current_lang) }}</a>
+      {% elif user and user.role == 'officer' %}
+        <a href="/officer/inbox" class="{% if nav_active == 'inbox' %}active{% endif %}">{{ 'Exceptions inbox' | t(current_lang) }}</a>
+        <a href="/officer/decisions" class="{% if nav_active == 'decisions' %}active{% endif %}">{{ 'Decisions history' | t(current_lang) }}</a>
+      {% elif user and user.role == 'director' %}
+        <a href="/director/overview" class="{% if nav_active == 'overview' %}active{% endif %}">{{ 'Overview' | t(current_lang) }}</a>
+        <a href="/director/by-state" class="{% if nav_active == 'by-state' %}active{% endif %}">{{ 'By state' | t(current_lang) }}</a>
+      {% endif %}
+      <a href="/help" class="{% if nav_active == 'help' %}active{% endif %}">{{ 'Help' | t(current_lang) }}</a>
+      <a href="/demo" class="demo-pill {% if nav_active == 'demo' %}active{% endif %}" style="margin-left: auto;">{{ 'Demo accounts' | t(current_lang) }}</a>
+    </div>
+  </nav>
+
+  <!-- 5. Main Content -->
+  <main id="main-content" class="main-content" role="main">
+    {% block breadcrumbs %}
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a href="/">Home</a>
+      </nav>
+    {% endblock %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- 6. Footer -->
+  <footer class="site-footer" role="contentinfo">
+    <div class="footer-inner">
+      <div class="footer-links">
+        <a href="/help">Help and Guide</a>
+        <a href="/help#accessibility">Accessibility Statement</a>
+        <a href="/help#glossary">Plain Language Glossary</a>
+        <a href="/demo">Demo Information</a>
+      </div>
+      <div>
+        <span>Last updated: October 2026 | Demonstration Prototype</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/static/js/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+
+{% block title %}Home - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <span>Home</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Student Admission Verification Portal</h1>
+
+  <p style="font-size: 1.125rem; margin-bottom: 1.5rem; color: #1f2937;">
+    This portal enables approved technical institutions to submit student-level admission records for the academic year.
+    Admissions are verified against approved intake limits, statutory quota rules, and student APAAR identifiers to ensure fair, transparent admissions.
+  </p>
+
+  <div class="btn-group" style="margin-bottom: 2.5rem;">
+    {% if user %}
+      {% if user.role == 'institution' %}
+        <a href="/institution/my-institution" class="btn btn-primary">Go to my institution</a>
+      {% elif user.role == 'officer' %}
+        <a href="/officer/inbox" class="btn btn-primary">Go to exceptions inbox</a>
+      {% elif user.role == 'director' %}
+        <a href="/director/overview" class="btn btn-primary">Go to executive overview</a>
+      {% endif %}
+    {% else %}
+      <a href="/auth/sign-in" class="btn btn-primary">Sign in to portal</a>
+      <a href="/demo" class="btn btn-secondary">Review demo accounts</a>
+    {% endif %}
+  </div>
+
+  <h2>How verification works</h2>
+  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-top: 1rem; margin-bottom: 2.5rem;">
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background-color: #fafafa;">
+      <h3 style="margin-top: 0; color: var(--navy);">1. Submit Admissions</h3>
+      <p style="font-size: 0.9375rem; color: #374151;">
+        Colleges upload student admissions using the standard template. Each record includes the student's APAAR identifier, admitted program, and quota category.
+      </p>
+    </div>
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background-color: #fafafa;">
+      <h3 style="margin-top: 0; color: var(--navy);">2. Automated Verification</h3>
+      <p style="font-size: 0.9375rem; color: #374151;">
+        The system verifies total intake ceilings, category allocations (such as Tuition Fee Waiver and EWS), and checks for duplicate enrollments across institutions.
+      </p>
+    </div>
+    <div style="border: 1px solid var(--border-color); padding: 1.25rem; background-color: #fafafa;">
+      <h3 style="margin-top: 0; color: var(--navy);">3. Clear Exceptions</h3>
+      <p style="font-size: 0.9375rem; color: #374151;">
+        Any discrepancy produces a plain explanation and instructions on how to resolve it. Scrutiny officers review flagged exceptions with transparent case notes.
+      </p>
+    </div>
+  </div>
+
+  <h2>Statutory & Privacy Assurance</h2>
+  <p style="font-size: 0.9375rem; color: #4b5563; margin-bottom: 1rem;">
+    Full APAAR numbers are never stored in plain text or visible in the portal. All checks comply with national data minimization standards.
+    For questions regarding approved intake limits or submission schedules, consult the <a href="/help" style="color: var(--navy);">Help and Guidelines</a>.
+  </p>
+</div>
+{% endblock %}

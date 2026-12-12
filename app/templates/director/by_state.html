@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}State Compliance - AICTE Director{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/director/overview">Director overview</a> / <span>By state</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>State Compliance: {{ selected_state | default('All States') }}</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Aggregated institutional compliance statistics for {{ selected_state | default('all jurisdictions') }}.
+  <br><small style="color: #6b7280;">Privacy boundary: Student personal details are excluded from all executive queries.</small>
+</p>
+
+<!-- State filter selector -->
+<div style="margin-bottom: 2rem;">
+  <form method="get" action="/director/by-state" style="display: flex; gap: 10px; align-items: center;">
+    <label for="state-select" style="font-weight: 600; color: var(--navy);">Filter by State:</label>
+    <select id="state-select" name="state" onchange="this.form.submit()" style="max-width: 250px;">
+      <option value="">All States</option>
+      {% for st in available_states %}
+        <option value="{{ st }}" {% if st == selected_state %}selected{% endif %}>{{ st }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-secondary">Filter</button>
+  </form>
+</div>
+
+<h2>Institutional Aggregate Statistics ({{ inst_rows | length }})</h2>
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">Institution Name</th>
+      <th scope="col">AICTE Code</th>
+      <th scope="col">State</th>
+      <th scope="col">Records Checked</th>
+      <th scope="col">Exceptions</th>
+      <th scope="col">Compliance Status</th>
+      <th scope="col">Share Cleared</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in inst_rows %}
+      <tr>
+        <td><strong>{{ r.name }}</strong></td>
+        <td>{{ r.aicte_code }}</td>
+        <td>{{ r.state }}</td>
+        <td>{{ r.records_checked }}</td>
+        <td>
+          {% if r.exceptions > 0 %}
+            <span class="status-badge status-action">{{ r.exceptions }}</span>
+          {% else %}
+            <span class="status-badge status-cleared">0</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if r.records_checked == 0 %}
+            <span class="status-badge status-waiting">Not submitted</span>
+          {% elif r.exceptions > 0 %}
+            <span class="status-badge status-action">Exceptions pending</span>
+          {% else %}
+            <span class="status-badge status-cleared">Compliant</span>
+          {% endif %}
+        </td>
+        <td><strong>{{ r.share_cleared }}%</strong></td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="btn-group">
+  <a href="/director/overview" class="btn btn-secondary">&larr; Back to national overview</a>
+</div>
+{% endblock %}

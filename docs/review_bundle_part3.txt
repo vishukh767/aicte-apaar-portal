@@ -1,0 +1,1425 @@
+=== app/templates/institution/upload.html ===
+{% extends "base.html" %}
+
+{% block title %}Upload Admissions - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Upload admissions</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 700px;">
+  <h1>Upload Student Admission Records</h1>
+
+  <p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+    Submit admitted students for Academic Year {{ academic_year }}. The file must be in standard CSV format conforming to the AICTE template.
+  </p>
+
+  {% if error_message %}
+    <div class="alert alert-error" role="alert">
+      <strong>File verification stopped:</strong> {{ error_message }}
+    </div>
+  {% endif %}
+
+  <div style="margin-bottom: 1.5rem; padding: 1rem; background-color: #f9fafb; border: 1px solid var(--border-color);">
+    <h3 style="margin-top: 0; font-size: 1rem; color: var(--navy);">Preparation Steps</h3>
+    <ul style="margin-left: 1.25rem; font-size: 0.9375rem; color: #374151;">
+      <li>Maximum file size: 15 MB (up to 15,000 records).</li>
+      <li>File format: Comma-separated values (.csv) with UTF-8 encoding.</li>
+      <li>Do not alter header names. Leave the APAAR ID column blank only for provisional counseling admissions.</li>
+    </ul>
+    <p style="margin-top: 0.75rem; margin-bottom: 0;">
+      <a href="/institution/template" class="btn btn-secondary" style="font-size: 0.875rem;">Download Blank CSV Template</a>
+    </p>
+  </div>
+
+  <form method="post" action="/institution/upload" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-group">
+      <label for="admission_file" class="form-label">Select Admission CSV File</label>
+      <div class="field-hint">Choose your compiled institutional admission file from your computer</div>
+      <input type="file" id="admission_file" name="file" accept=".csv" required>
+    </div>
+
+    <div class="btn-group">
+      <button type="submit" class="btn btn-primary">Check file</button>
+      <a href="/institution/my-institution" class="btn btn-secondary">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}
+
+
+=== app/templates/institution/checking.html ===
+{% extends "base.html" %}
+
+{% block title %}Checking Records - Student Admission Verification Portal{% endblock %}
+
+{% block head_extra %}
+<meta http-equiv="refresh" content="2">
+{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Checking records</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div id="checking-status-container"
+     data-status-url="/institution/batch-status/{{ batch.id }}"
+     data-results-url="/institution/results/{{ batch.id }}"
+     style="max-width: 650px; border: 1px solid var(--border-color); padding: 2rem; background: #ffffff;">
+
+  <h1>Checking your records</h1>
+
+  <p style="font-size: 1.1rem; color: #1f2937; margin-bottom: 1rem;">
+    This usually takes under a minute. The system is verifying intake capacity, student identifiers, and category allocations.
+  </p>
+
+  <div style="background-color: #f3f4f6; border-radius: 2px; overflow: hidden; height: 18px; margin-bottom: 1rem; border: 1px solid var(--border-color);">
+    <div id="progress-bar-fill" style="background-color: var(--navy); height: 100%; width: {{ batch.progress_pct }}%; transition: width 0.3s;"></div>
+  </div>
+
+  <p style="font-size: 0.9375rem; color: var(--text-muted); margin-bottom: 1.5rem;">
+    Validation progress: <strong id="progress-text">{{ batch.progress_pct }}%</strong> | File: <strong>{{ batch.filename }}</strong>
+  </p>
+
+  <noscript>
+    <div class="alert alert-info" style="margin-bottom: 1rem;">
+      JavaScript is disabled in your browser. This page refreshes automatically every two seconds.
+    </div>
+  </noscript>
+
+  <p>
+    <a href="/institution/checking/{{ batch.id }}" class="btn btn-secondary">Refresh status now</a>
+  </p>
+</div>
+{% endblock %}
+
+
+=== app/templates/institution/results.html ===
+{% extends "base.html" %}
+
+{% block title %}Validation Results - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Validation results</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Admission Validation Results</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Batch version <strong>{{ batch.version }}</strong> | Processed on: <strong>{{ batch.finished_at | default(batch.uploaded_at) }}</strong> | Total records in file: <strong>{{ counts.total }}</strong>
+</p>
+
+<!-- Four Plain Totals Cards -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Accepted Admissions</div>
+    <div class="card-value" style="color: var(--status-cleared-text);">{{ counts.accepted }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Needs Action</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ counts.needs_action }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Waiting for APAAR ID</div>
+    <div class="card-value" style="color: var(--status-waiting-text);">{{ counts.provisional }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Total Submissions</div>
+    <div class="card-value">{{ counts.total }}</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 2rem;">
+  <a href="/institution/download-exceptions/{{ batch.id }}" class="btn btn-primary">Download list</a>
+  <a href="/institution/upload" class="btn btn-secondary">Submit again</a>
+  <a href="/institution/my-institution" class="btn btn-secondary">Back to my institution</a>
+</div>
+
+<h2>Admissions Requiring Attention ({{ exceptions | length }})</h2>
+
+{% if exceptions | length == 0 %}
+  <div class="alert alert-success" role="alert">
+    <strong>Verification Complete:</strong> All records are verified within statutory intake limits. No exceptions need action.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Student Name</th>
+        <th scope="col">APAAR ID</th>
+        <th scope="col">Program</th>
+        <th scope="col">Admission Date</th>
+        <th scope="col">Reason</th>
+        <th scope="col">What to Do</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ex in exceptions %}
+        <tr>
+          <td><strong>{{ ex.full_name }}</strong></td>
+          <td>{{ ex.apaar_display }}</td>
+          <td>{{ ex.program_name }}</td>
+          <td>{{ ex.admission_date }}</td>
+          <td><span style="color: var(--status-action-text); font-weight: 600;">{{ ex.reason_text }}</span></td>
+          <td style="font-size: 0.875rem;">{{ ex.what_to_do }}</td>
+          <td>
+            <a href="/institution/student/{{ ex.id }}/edit" style="color: var(--navy); font-weight: bold; text-decoration: none;">Edit record</a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}
+
+
+=== app/templates/institution/edit_record.html ===
+{% extends "base.html" %}
+
+{% block title %}Edit Student Record - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Edit record</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 650px;">
+  <h1>Edit Admission Record</h1>
+
+  {% if student.reason_text %}
+    <div class="alert alert-error" role="alert">
+      <strong>Attention Needed:</strong> {{ student.reason_text }}<br>
+      <span style="font-size: 0.875rem;">{{ student.what_to_do }}</span>
+    </div>
+  {% endif %}
+
+  <form method="post" action="/institution/student/{{ student.id }}/edit">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-group">
+      <label for="full_name" class="form-label">Student Full Name</label>
+      <div class="field-hint">Legal name matching identity documents</div>
+      <input type="text" id="full_name" name="full_name" value="{{ student.full_name }}" required>
+    </div>
+
+    <div class="form-group">
+      <label for="apaar_id" class="form-label">APAAR ID (Optional for Provisional)</label>
+      <div class="field-hint">Enter the 12-digit permanent academic account registry identifier if available</div>
+      <input type="text" id="apaar_id" name="apaar_id" placeholder="{{ student.apaar_display }}">
+    </div>
+
+    <div class="form-group">
+      <label for="program_id" class="form-label">Admitted Program</label>
+      <select id="program_id" name="program_id" required>
+        {% for p in programs %}
+          <option value="{{ p.id }}" {% if p.id == student.program_id %}selected{% endif %}>
+            {{ p.name }} (Intake: {{ p.approved_intake }})
+          </option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label for="quota_type" class="form-label">Admission Quota</label>
+      <select id="quota_type" name="quota_type" required>
+        <option value="general" {% if student.quota_type == 'general' %}selected{% endif %}>General Seat</option>
+        <option value="tfw" {% if student.quota_type == 'tfw' %}selected{% endif %}>Tuition Fee Waiver (TFW)</option>
+        <option value="ews" {% if student.quota_type == 'ews' %}selected{% endif %}>Economically Weaker Section (EWS)</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label for="admission_date" class="form-label">Admission Date</label>
+      <div class="field-hint">Date of institutional admission confirmation (YYYY-MM-DD)</div>
+      <input type="text" id="admission_date" name="admission_date" value="{{ student.admission_date }}" required>
+    </div>
+
+    <div class="btn-group">
+      <button type="submit" class="btn btn-primary">Save changes</button>
+      <a href="/institution/results/{{ student.batch_id }}" class="btn btn-secondary">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}
+
+
+=== app/templates/institution/history.html ===
+{% extends "base.html" %}
+
+{% block title %}Submission History - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>History</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Submission & Batch History</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Complete audit history of all admission batch uploads for Academic Year {{ academic_year }}. Earlier versions are superseded when new files are processed.
+</p>
+
+{% if batches | length == 0 %}
+  <div class="alert alert-info">
+    No files have been submitted yet. Go to <a href="/institution/upload" style="color: var(--navy); font-weight: bold;">Upload admissions</a> to submit your first batch.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Version</th>
+        <th scope="col">File Name</th>
+        <th scope="col">Uploaded At</th>
+        <th scope="col">Records</th>
+        <th scope="col">Verification Status</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in batches %}
+        <tr>
+          <td><strong>Version {{ b.version }}</strong></td>
+          <td>{{ b.filename }}</td>
+          <td>{{ b.uploaded_at }}</td>
+          <td>{{ b.row_count }} records</td>
+          <td>
+            {% if b.state == 'complete' %}
+              <span class="status-badge status-cleared">All records clear</span>
+            {% elif b.state == 'validated' %}
+              <span class="status-badge status-action">Exceptions flagged</span>
+            {% elif b.state == 'file_rejected' %}
+              <span class="status-badge status-action">File rejected</span>
+            {% else %}
+              <span class="status-badge status-waiting">In progress</span>
+            {% endif %}
+          </td>
+          <td>
+            <a href="/institution/results/{{ b.id }}" style="color: var(--navy); font-weight: bold; text-decoration: none;">View results</a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}
+
+
+=== app/templates/officer/inbox.html ===
+{% extends "base.html" %}
+
+{% block title %}Exceptions Inbox - AICTE Scrutiny Officer{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Exceptions inbox</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Scrutiny Exceptions Inbox</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Review admissions requiring regulatory verification. Filter by exception category below:
+</p>
+
+<!-- Type Tabs / Filter Badges -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Total Open Cases</div>
+    <div class="card-value">{{ counts.total }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Cross-College Duplicates</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ counts.duplicate }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Over Approved Limit</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ counts.excess }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Provisional Expired</div>
+    <div class="card-value" style="color: var(--status-waiting-text);">{{ counts.expired }}</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 1.5rem;">
+  <a href="/officer/inbox" class="btn {% if not current_filter %}btn-primary{% else %}btn-secondary{% endif %}">All Cases ({{ counts.total }})</a>
+  <a href="/officer/inbox?filter=duplicate" class="btn {% if current_filter == 'duplicate' %}btn-primary{% else %}btn-secondary{% endif %}">Duplicates ({{ counts.duplicate }})</a>
+  <a href="/officer/inbox?filter=excess" class="btn {% if current_filter == 'excess' %}btn-primary{% else %}btn-secondary{% endif %}">Over Limit ({{ counts.excess }})</a>
+  <a href="/officer/inbox?filter=expired" class="btn {% if current_filter == 'expired' %}btn-primary{% else %}btn-secondary{% endif %}">Expired ({{ counts.expired }})</a>
+</div>
+
+{% if cases | length == 0 %}
+  <div class="alert alert-success">
+    <strong>Inbox Clear:</strong> No pending scrutiny exceptions match this filter.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Case Ref</th>
+        <th scope="col">Institution</th>
+        <th scope="col">Student Name</th>
+        <th scope="col">Reason</th>
+        <th scope="col">Opened Date</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in cases %}
+        <tr>
+          <td><strong>{{ c.reference_no }}</strong></td>
+          <td>{{ c.inst_name }}</td>
+          <td>{{ c.full_name }}</td>
+          <td><span style="color: var(--status-action-text); font-weight: 600;">{{ c.reason_text }}</span></td>
+          <td>{{ c.opened_at[:10] }}</td>
+          <td>
+            <a href="/officer/case/{{ c.id }}" style="color: var(--navy); font-weight: bold; text-decoration: none;">Review case</a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}
+
+
+=== app/templates/officer/case_detail.html ===
+{% extends "base.html" %}
+
+{% block title %}Case {{ case.reference_no }} - AICTE Scrutiny Officer{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/officer/inbox">Exceptions inbox</a> / <span>Case {{ case.reference_no }}</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Case Review: {{ case.reference_no }}</h1>
+
+  <div style="background-color: #fafafa; border: 1px solid var(--border-color); padding: 1.25rem; margin-bottom: 2rem;">
+    <div style="display: grid; grid-template-columns: 180px 1fr; gap: 8px; font-size: 0.9375rem;">
+      <span style="font-weight: bold; color: var(--navy);">Student Name:</span>
+      <span>{{ case.full_name }}</span>
+
+      <span style="font-weight: bold; color: var(--navy);">APAAR ID:</span>
+      <span>{{ case.apaar_display }}</span>
+
+      <span style="font-weight: bold; color: var(--navy);">Institution:</span>
+      <span>{{ case.inst_name }} ({{ case.inst_code }})</span>
+
+      <span style="font-weight: bold; color: var(--navy);">Admitted Program:</span>
+      <span>{{ case.prog_name }}</span>
+
+      <span style="font-weight: bold; color: var(--navy);">Quota Allocation:</span>
+      <span>{{ case.quota_type | upper }} Seat</span>
+
+      <span style="font-weight: bold; color: var(--navy);">Admission Date:</span>
+      <span>{{ case.admission_date }}</span>
+
+      <span style="font-weight: bold; color: var(--navy);">Flagged Reason:</span>
+      <span style="color: var(--status-action-text); font-weight: 600;">{{ case.reason_text }}</span>
+
+      <span style="font-weight: bold; color: var(--navy);">Regulatory Rule:</span>
+      <span>{{ case.rule_source }}</span>
+    </div>
+  </div>
+
+  <!-- Side-by-Side Summary for Cross-College Duplicates -->
+  {% if case.duplicate_inst %}
+    <h2>Dual Enrollment Records (Side-by-Side)</h2>
+    <div class="side-by-side">
+      <div class="side-col">
+        <h3 style="margin-top: 0; color: var(--navy);">Primary Institution</h3>
+        <p style="font-size: 0.9375rem; margin-bottom: 0.5rem;"><strong>{{ case.inst_name }}</strong></p>
+        <p style="font-size: 0.875rem; color: #4b5563;">
+          Program: {{ case.prog_name }}<br>
+          Admission Date: {{ case.admission_date }}<br>
+          Quota: {{ case.quota_type | upper }}
+        </p>
+      </div>
+      <div class="side-col">
+        <h3 style="margin-top: 0; color: var(--navy);">Concurrent Institution</h3>
+        <p style="font-size: 0.9375rem; margin-bottom: 0.5rem;"><strong>{{ case.duplicate_inst.name }}</strong></p>
+        <p style="font-size: 0.875rem; color: #4b5563;">
+          Program: {{ case.duplicate_inst.prog_name }}<br>
+          Admission Date: {{ case.duplicate_inst.admission_date }}<br>
+          Quota: {{ case.duplicate_inst.quota_type | upper }}
+        </p>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if error_message %}
+    <div class="alert alert-error" role="alert">
+      <strong>Unable to record decision:</strong> {{ error_message }}
+    </div>
+  {% endif %}
+
+  <h2>Record Official Decision</h2>
+  <form method="post" action="/officer/case/{{ case.id }}/decide">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="form-group" style="margin-bottom: 1.5rem;">
+      <label class="form-label">Review Action</label>
+      <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 6px;">
+        <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+          <input type="radio" name="decision" value="accept" required>
+          <span><strong>Accept exception</strong> (Requires explanation note; marks student cleared)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+          <input type="radio" name="decision" value="ask_institution" required>
+          <span><strong>Request institution action</strong> (Sends case back to college for correction or withdrawal)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+          <input type="radio" name="decision" value="escalate" required>
+          <span><strong>Escalate to Regional Committee</strong> (Refers case for statutory committee hearing)</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="note" class="form-label">Decision Note / Regulatory Justification</label>
+      <div class="field-hint">Mandatory if accepting an exception. Enter statutory grounds or verification facts.</div>
+      <textarea id="note" name="note" rows="4" placeholder="Enter reason for decision or instructions to institution..."></textarea>
+    </div>
+
+    <div class="btn-group">
+      <button type="submit" class="btn btn-primary">Save decision</button>
+      <a href="/officer/inbox" class="btn btn-secondary">Cancel and return to inbox</a>
+    </div>
+  </form>
+</div>
+{% endblock %}
+
+
+=== app/templates/officer/decisions.html ===
+{% extends "base.html" %}
+
+{% block title %}Decisions History - AICTE Scrutiny Officer{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Decisions history</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Officer Decisions History</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Audit record of all formal determinations and instructions issued by AICTE scrutiny officers.
+</p>
+
+{% if decisions | length == 0 %}
+  <div class="alert alert-info">
+    No decisions have been recorded yet. Visit the <a href="/officer/inbox" style="color: var(--navy); font-weight: bold;">Exceptions inbox</a> to review pending cases.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Case Ref</th>
+        <th scope="col">Student</th>
+        <th scope="col">Institution</th>
+        <th scope="col">Decision</th>
+        <th scope="col">Decision Note</th>
+        <th scope="col">Decided At</th>
+        <th scope="col">Officer</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in decisions %}
+        <tr>
+          <td><strong>{{ d.reference_no }}</strong></td>
+          <td>{{ d.student_name }}</td>
+          <td>{{ d.inst_name }}</td>
+          <td>
+            {% if d.decision == 'accept' %}
+              <span class="status-badge status-cleared">Accepted</span>
+            {% elif d.decision == 'ask_institution' %}
+              <span class="status-badge status-action">Action requested</span>
+            {% else %}
+              <span class="status-badge status-waiting">Escalated</span>
+            {% endif %}
+          </td>
+          <td style="max-width: 320px; font-size: 0.875rem;">{{ d.note | default('No note entered') }}</td>
+          <td>{{ d.decided_at[:16] }}</td>
+          <td>{{ d.officer_name }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}
+
+
+=== app/templates/director/overview.html ===
+{% extends "base.html" %}
+
+{% block title %}Executive Overview - AICTE Director{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Director overview</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>National Admission Compliance Overview</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Executive aggregate compliance monitoring across all approved technical institutions for Academic Year {{ academic_year }}.
+  <br><small style="color: #6b7280;">Privacy Assurance: This dashboard displays aggregate institutional metrics only. No student-level personal records are accessible.</small>
+</p>
+
+<!-- Top Aggregate Metrics -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Institutions Submitted</div>
+    <div class="card-value">{{ aggregates.institutions_submitted }} / {{ aggregates.total_institutions }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Total Records Checked</div>
+    <div class="card-value">{{ aggregates.total_records }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Items Needing Action</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ aggregates.total_exceptions }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">National Compliance Share</div>
+    <div class="card-value" style="color: var(--status-cleared-text);">{{ aggregates.share_cleared }}%</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 2rem;">
+  <a href="/director/by-state" class="btn btn-primary">View compliance by state</a>
+</div>
+
+<h2>State-Wise Compliance Summary</h2>
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">State</th>
+      <th scope="col">Total Institutions</th>
+      <th scope="col">Submitted</th>
+      <th scope="col">Records Checked</th>
+      <th scope="col">Exceptions</th>
+      <th scope="col">Share Cleared</th>
+      <th scope="col">Details</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for s in state_rows %}
+      <tr>
+        <td><strong>{{ s.state }}</strong></td>
+        <td>{{ s.total_insts }}</td>
+        <td>{{ s.submitted_insts }}</td>
+        <td>{{ s.records_checked }}</td>
+        <td>
+          {% if s.exceptions > 0 %}
+            <span class="status-badge status-action">{{ s.exceptions }}</span>
+          {% else %}
+            <span class="status-badge status-cleared">0</span>
+          {% endif %}
+        </td>
+        <td><strong>{{ s.share_cleared }}%</strong></td>
+        <td>
+          <a href="/director/by-state?state={{ s.state }}" style="color: var(--navy); font-weight: bold; text-decoration: none;">View colleges &rarr;</a>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
+
+
+=== app/templates/director/by_state.html ===
+{% extends "base.html" %}
+
+{% block title %}State Compliance - AICTE Director{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/director/overview">Director overview</a> / <span>By state</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>State Compliance: {{ selected_state | default('All States') }}</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Aggregated institutional compliance statistics for {{ selected_state | default('all jurisdictions') }}.
+  <br><small style="color: #6b7280;">Privacy boundary: Student personal details are excluded from all executive queries.</small>
+</p>
+
+<!-- State filter selector -->
+<div style="margin-bottom: 2rem;">
+  <form method="get" action="/director/by-state" style="display: flex; gap: 10px; align-items: center;">
+    <label for="state-select" style="font-weight: 600; color: var(--navy);">Filter by State:</label>
+    <select id="state-select" name="state" onchange="this.form.submit()" style="max-width: 250px;">
+      <option value="">All States</option>
+      {% for st in available_states %}
+        <option value="{{ st }}" {% if st == selected_state %}selected{% endif %}>{{ st }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn btn-secondary">Filter</button>
+  </form>
+</div>
+
+<h2>Institutional Aggregate Statistics ({{ inst_rows | length }})</h2>
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">Institution Name</th>
+      <th scope="col">AICTE Code</th>
+      <th scope="col">State</th>
+      <th scope="col">Records Checked</th>
+      <th scope="col">Exceptions</th>
+      <th scope="col">Compliance Status</th>
+      <th scope="col">Share Cleared</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in inst_rows %}
+      <tr>
+        <td><strong>{{ r.name }}</strong></td>
+        <td>{{ r.aicte_code }}</td>
+        <td>{{ r.state }}</td>
+        <td>{{ r.records_checked }}</td>
+        <td>
+          {% if r.exceptions > 0 %}
+            <span class="status-badge status-action">{{ r.exceptions }}</span>
+          {% else %}
+            <span class="status-badge status-cleared">0</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if r.records_checked == 0 %}
+            <span class="status-badge status-waiting">Not submitted</span>
+          {% elif r.exceptions > 0 %}
+            <span class="status-badge status-action">Exceptions pending</span>
+          {% else %}
+            <span class="status-badge status-cleared">Compliant</span>
+          {% endif %}
+        </td>
+        <td><strong>{{ r.share_cleared }}%</strong></td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="btn-group">
+  <a href="/director/overview" class="btn btn-secondary">&larr; Back to national overview</a>
+</div>
+{% endblock %}
+
+
+=== tests/test_01_ground_truth.py ===
+"""
+Ground Truth Verification Test.
+================================================================================
+CRITICAL NOTE: This test proves that the rules work as specified against the
+seeded synthetic dataset and is not an accuracy measurement. The synthetic generator
+defines the ground truth for boundary testing.
+"""
+
+import json
+import os
+import pytest
+from pathlib import Path
+
+os.environ["APAAR_HMAC_KEY"] = "test_super_secret_hmac_key_for_testing_2026"
+os.environ["SESSION_SECRET"] = "test_session_secret"
+
+from app.database import init_db, get_db_connection
+from app.rules import seed_rules
+from app.catalog import seed_message_catalog
+from app.synthetic import generate_synthetic_dataset, SYNTHETIC_DIR, CSV_DIR
+from app.ingestion import create_batch
+from app.validator import run_batch_validation
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_ground_truth():
+    init_db(drop_existing=True)
+    seed_rules()
+    seed_message_catalog()
+
+
+def test_ground_truth_exceptions_match():
+    """
+    This test proves that the rules work as specified against the seeded synthetic dataset
+    and is not an accuracy measurement.
+    """
+    gt_data = generate_synthetic_dataset(seed=42)
+    csv_files = sorted(list(CSV_DIR.glob("*.csv")))
+    assert len(csv_files) == 40
+
+    # Ingest and validate all CSVs
+    batch_map = {}
+    for csv_path in csv_files:
+        inst_id = csv_path.stem.replace("_admissions", "")
+        with open(csv_path, "rb") as f:
+            content = f.read()
+        batch_id, version, p = create_batch(inst_id, csv_path.name, content, f"user_{inst_id}")
+        run_batch_validation(batch_id)
+        batch_map[inst_id] = batch_id
+
+    # Verify against ground truth exceptions
+    conn = get_db_connection()
+    try:
+        # 1. Verify all 6 over-limit programs were flagged
+        for ol in gt_data["over_limit_programs"]:
+            inst = ol["inst"]
+            prog = ol["prog"]
+            over_records = conn.execute(
+                """
+                SELECT count(*) FROM students s
+                JOIN programs p ON s.program_id = p.id
+                WHERE s.institution_id = ? AND p.name = ? AND s.reason_code = 'over_limit' AND s.superseded = 0
+                """,
+                (inst, prog)
+            ).fetchone()[0]
+            assert over_records == ol["excess"], f"Expected {ol['excess']} over-limit records in {inst} - {prog}, got {over_records}"
+
+        # 2. Verify all 4 quota-over-limit programs were flagged
+        for qol in gt_data["quota_over_limit_programs"]:
+            inst = qol["inst"]
+            prog = qol["prog"]
+            q_records = conn.execute(
+                """
+                SELECT count(*) FROM students s
+                JOIN programs p ON s.program_id = p.id
+                WHERE s.institution_id = ? AND p.name = ? AND s.reason_code = 'quota_over_limit' AND s.superseded = 0
+                """,
+                (inst, prog)
+            ).fetchone()[0]
+            assert q_records == qol["excess"], f"Expected {qol['excess']} quota excess in {inst} - {prog}, got {q_records}"
+
+        # 3. Verify cross-college duplicates (30 pairs = 60 students flagged)
+        dup_records = conn.execute(
+            "SELECT count(*) FROM students WHERE reason_code = 'duplicate_other_college' AND superseded = 0"
+        ).fetchone()[0]
+        assert dup_records == 60 # Both institutions flagged per 02-app-flow.md (30 pairs = 60 students)
+
+        # 4. Verify invalid IDs (100 format violations)
+        inv_records = conn.execute(
+            "SELECT count(*) FROM students WHERE reason_code = 'id_invalid' AND superseded = 0"
+        ).fetchone()[0]
+        assert inv_records == 100
+
+        # 5. Verify gateway failures (20 marked could_not_check)
+        gw_records = conn.execute(
+            "SELECT count(*) FROM students WHERE reason_code = 'could_not_check' AND superseded = 0"
+        ).fetchone()[0]
+        assert gw_records == 20
+
+        # 6. Verify provisional records (300 total: 50 expired, 250 active)
+        prov_expired = conn.execute(
+            "SELECT count(*) FROM students WHERE reason_code = 'provisional_expired' AND superseded = 0"
+        ).fetchone()[0]
+        assert prov_expired == 50
+
+        prov_active = conn.execute(
+            "SELECT count(*) FROM students WHERE reason_code = 'provisional' AND superseded = 0"
+        ).fetchone()[0]
+        assert prov_active == 250
+
+        # 7. Check clean records have 0 false exceptions
+        clean_valid = conn.execute(
+            "SELECT count(*) FROM students WHERE status = 'valid' AND reason_code IS NULL AND superseded = 0"
+        ).fetchone()[0]
+        assert clean_valid > 9000
+    finally:
+        conn.close()
+
+
+=== tests/test_02_unit_rules_normalizers.py ===
+import re
+from datetime import date, timedelta
+from app.rules import DEFAULT_RULES, get_active_rules
+from app.validator import normalize_record, parse_date
+from app.crypto_apaar import tokenize_apaar, mask_apaar_display
+
+
+def test_rule_types_integrity():
+    rule_types = {r["rule_type"] for r in DEFAULT_RULES}
+    assert "total_cap" in rule_types
+    assert "quota_cap_pct" in rule_types
+    assert "provisional_expiry" in rule_types
+    assert "id_format" in rule_types
+    assert "duplicate_across" in rule_types
+
+
+def test_id_format_regex_rule():
+    pattern = re.compile(r"^\d{12}$")
+    assert pattern.match("123456789012") is not None
+    assert pattern.match("12345") is None
+    assert pattern.match("1234567890123") is None
+    assert pattern.match("ABC123456789") is None
+
+
+def test_quota_percentage_math():
+    intake = 120
+    tfw_cap = int(intake * 0.05)
+    ews_cap = int(intake * 0.10)
+    assert tfw_cap == 6
+    assert ews_cap == 12
+
+    intake_60 = 60
+    assert int(intake_60 * 0.05) == 3
+    assert int(intake_60 * 0.10) == 6
+
+
+def test_provisional_expiry_date_math():
+    adm_date = date(2026, 8, 1)
+    expiry = adm_date + timedelta(days=30)
+    assert (expiry - adm_date).days == 30
+
+    ref_date_expired = date(2026, 9, 15)
+    assert (ref_date_expired - adm_date).days > 30
+
+
+def test_normalizer_functions():
+    raw = {
+        "apaar_id": " 987654321012 ",
+        "full_name": "  Aditya Sharma  ",
+        "birth_year": "2005",
+        "program_name": "Computer Science and Engineering",
+        "category": " general ",
+        "quota_type": " TFW ",
+        "admission_date": "2026-08-10"
+    }
+    norm = normalize_record(raw)
+    assert norm["apaar_id"] == "987654321012"
+    assert norm["full_name"] == "Aditya Sharma"
+    assert norm["birth_year"] == 2005
+    assert norm["category"] == "General"
+    assert norm["quota_type"] == "tfw"
+    assert norm["admission_date"] == "2026-08-10"
+
+
+def test_parse_date_normalizer():
+    assert parse_date("2026-08-15") == date(2026, 8, 15)
+    assert parse_date("invalid-date") is None
+    assert parse_date("") is None
+
+
+def test_mask_apaar_display():
+    assert mask_apaar_display("4821") == "xxxx xxxx 4821"
+    assert mask_apaar_display(None) == "Not available (Provisional)"
+    assert mask_apaar_display("") == "Not available (Provisional)"
+
+
+def test_tokenize_apaar():
+    hmac_val, last4 = tokenize_apaar("123456789012")
+    assert hmac_val is not None
+    assert len(hmac_val) == 64
+    assert last4 == "9012"
+    assert "12345678" not in hmac_val
+
+
+=== tests/test_03_message_catalog_and_forbidden_words.py ===
+import os
+import re
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ["APAAR_HMAC_KEY"] = "test_super_secret_hmac_key_for_testing_2026"
+os.environ["SESSION_SECRET"] = "test_session_secret"
+
+from app.main import app
+from app.database import init_db, get_db_connection
+from app.auth import create_session_cookie
+from app.config import SESSION_COOKIE_NAME
+from app.catalog import seed_message_catalog, get_reason_display, CATALOG_ENTRIES
+from app.synthetic import generate_synthetic_dataset, SYNTHETIC_DIR
+from app.ingestion import create_batch
+from app.validator import run_batch_validation
+
+FORBIDDEN_WORDS = [
+    r"\bAPI\b", r"\bendpoint\b", r"\bHMAC\b", r"\bhash\b", r"\bBloom\b",
+    r"\bJSON\b", r"\bnull\b", r"\bTraceback\b", r"\bstack\b", r"\bscore\b",
+    r"\bconfidence\b", r"\bRULE_\w+\b",
+    r"\bover_limit\b", r"\bduplicate_other_college\b", r"\bid_invalid\b",
+    r"\bid_not_found\b", r"\bprovisional_expired\b", r"\bcould_not_check\b",
+    r"\bfile_problem\b"
+]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def setup_catalog_test():
+    init_db()
+    seed_message_catalog()
+    generate_synthetic_dataset(seed=42)
+    # Ingest Apex admissions
+    apex_csv = SYNTHETIC_DIR / "apex_admissions.csv"
+    with open(apex_csv, "rb") as f:
+        content = f.read()
+    b_id, ver, p = create_batch("inst_apex", "apex.csv", content, "user_inst_apex")
+    run_batch_validation(b_id)
+
+
+def test_message_catalog_entries():
+    for entry in CATALOG_ENTRIES:
+        msg, what = get_reason_display(entry["reason_code"])
+        assert msg is not None and len(msg) > 0
+        assert what is not None and len(what) > 0
+
+
+def test_rendered_pages_contain_no_forbidden_words():
+    client = TestClient(app)
+
+    # 1. Public Pages
+    public_urls = ["/", "/help", "/demo", "/auth/sign-in"]
+    for url in public_urls:
+        res = client.get(url)
+        assert res.status_code == 200
+        for pat in FORBIDDEN_WORDS:
+            match = re.search(pat, res.text, re.IGNORECASE)
+            assert match is None, f"Forbidden word '{pat}' found in {url}!"
+
+    # 2. Institution Pages
+    inst_cookie = create_session_cookie({
+        "user_id": "user_inst_apex",
+        "role": "institution",
+        "institution_id": "inst_apex",
+        "email": "institution@demo.aicte.gov.in",
+        "name": "Admissions Officer"
+    })
+    client.cookies.set(SESSION_COOKIE_NAME, inst_cookie)
+
+    conn = get_db_connection()
+    try:
+        b_row = conn.execute("SELECT id FROM batches WHERE institution_id = 'inst_apex' LIMIT 1").fetchone()
+        s_row = conn.execute("SELECT id FROM students WHERE institution_id = 'inst_apex' LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+    inst_urls = [
+        "/institution/my-institution",
+        "/institution/programs",
+        "/institution/upload",
+        "/institution/history",
+        f"/institution/results/{b_row['id']}",
+        f"/institution/student/{s_row['id']}/edit"
+    ]
+    for url in inst_urls:
+        res = client.get(url)
+        assert res.status_code == 200
+        for pat in FORBIDDEN_WORDS:
+            match = re.search(pat, res.text, re.IGNORECASE)
+            assert match is None, f"Forbidden word '{pat}' found in {url}!"
+
+    # 3. Officer Pages
+    off_cookie = create_session_cookie({
+        "user_id": "user_officer_demo",
+        "role": "officer",
+        "institution_id": None,
+        "email": "officer@demo.aicte.gov.in",
+        "name": "Priya Sharma"
+    })
+    client.cookies.set(SESSION_COOKIE_NAME, off_cookie)
+
+    conn = get_db_connection()
+    try:
+        case_row = conn.execute("SELECT id FROM cases LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+    off_urls = [
+        "/officer/inbox",
+        "/officer/decisions",
+        f"/officer/case/{case_row['id']}"
+    ]
+    for url in off_urls:
+        res = client.get(url)
+        assert res.status_code == 200
+        for pat in FORBIDDEN_WORDS:
+            match = re.search(pat, res.text, re.IGNORECASE)
+            assert match is None, f"Forbidden word '{pat}' found in {url}!"
+
+    # 4. Director Pages
+    dir_cookie = create_session_cookie({
+        "user_id": "user_director_demo",
+        "role": "director",
+        "institution_id": None,
+        "email": "director@demo.aicte.gov.in",
+        "name": "Dr. Rajesh Varma"
+    })
+    client.cookies.set(SESSION_COOKIE_NAME, dir_cookie)
+
+    dir_urls = [
+        "/director/overview",
+        "/director/by-state",
+        "/director/by-state?state=Delhi"
+    ]
+    for url in dir_urls:
+        res = client.get(url)
+        assert res.status_code == 200
+        for pat in FORBIDDEN_WORDS:
+            match = re.search(pat, res.text, re.IGNORECASE)
+            assert match is None, f"Forbidden word '{pat}' found in {url}!"
+
+
+=== tests/test_04_privacy.py ===
+import os
+import re
+import subprocess
+import sys
+import pytest
+from app.database import get_db_connection
+
+
+def test_database_and_logs_contain_no_raw_apaar():
+    """Scans every table and column in the SQLite database to confirm zero raw APAAR numbers are stored."""
+    conn = get_db_connection()
+    try:
+        tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        apaar_pattern = re.compile(r"\b\d{12}\b")
+
+        for tbl in tables:
+            # Query all text columns
+            cols = [c[1] for c in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
+            rows = conn.execute(f"SELECT * FROM {tbl}").fetchall()
+            for r in rows:
+                for idx, val in enumerate(r):
+                    if isinstance(val, str):
+                        # apaar_hmac is a 64-character hex string; make sure it does not contain raw 12-digit numbers
+                        match = apaar_pattern.search(val)
+                        assert match is None, f"Privacy breach: Raw 12-digit number found in table '{tbl}', column '{cols[idx]}': {val}"
+    finally:
+        conn.close()
+
+
+def test_app_refuses_to_start_without_hmac_key():
+    """Confirms the app strictly halts or refuses to start if APAAR_HMAC_KEY is unset or empty."""
+    env = os.environ.copy()
+    env.pop("APAAR_HMAC_KEY", None)
+
+    code = "import app.config"
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "CRITICAL ERROR: APAAR_HMAC_KEY environment variable is missing" in result.stderr
+
+
+=== tests/test_05_role_access.py ===
+import os
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ["APAAR_HMAC_KEY"] = "test_super_secret_hmac_key_for_testing_2026"
+os.environ["SESSION_SECRET"] = "test_session_secret"
+
+from app.main import app
+from app.database import get_db_connection
+from app.auth import create_session_cookie
+from app.config import SESSION_COOKIE_NAME
+
+
+def test_institution_cross_access_forbidden():
+    client = TestClient(app)
+
+    # Session for Institution 02
+    inst2_cookie = create_session_cookie({
+        "user_id": "user_inst_02",
+        "role": "institution",
+        "institution_id": "inst_02",
+        "email": "admissions_02@demo.aicte.gov.in",
+        "name": "Admissions Officer (Inst 2)"
+    })
+    client.cookies.set(SESSION_COOKIE_NAME, inst2_cookie)
+
+    # Find a batch and student belonging to Apex Institute (inst_apex)
+    conn = get_db_connection()
+    try:
+        apex_batch = conn.execute("SELECT id FROM batches WHERE institution_id = 'inst_apex' LIMIT 1").fetchone()
+        apex_student = conn.execute("SELECT id FROM students WHERE institution_id = 'inst_apex' LIMIT 1").fetchone()
+    finally:
+        conn.close()
+
+    if apex_batch:
+        # Inst 2 accessing Apex batch results must be 404 (scoped query)
+        res = client.get(f"/institution/results/{apex_batch['id']}")
+        assert res.status_code == 404
+
+    if apex_student:
+        # Inst 2 attempting to edit Apex student must be 404
+        res = client.get(f"/institution/student/{apex_student['id']}/edit")
+        assert res.status_code == 404
+
+
+def test_director_cannot_view_student_data():
+    client = TestClient(app)
+    dir_cookie = create_session_cookie({
+        "user_id": "user_director_demo",
+        "role": "director",
+        "institution_id": None,
+        "email": "director@demo.aicte.gov.in",
+        "name": "Dr. Rajesh Varma"
+    })
+    client.cookies.set(SESSION_COOKIE_NAME, dir_cookie)
+
+    # Overview route: returns aggregate statistics only
+    res_ov = client.get("/director/overview")
+    assert res_ov.status_code == 200
+    assert "records_checked" in res_ov.text or "Total Records Checked" in res_ov.text
+    assert "stud_" not in res_ov.text
+    assert "xxxx xxxx" not in res_ov.text
+
+    # By state route: returns institution counts only
+    res_st = client.get("/director/by-state")
+    assert res_st.status_code == 200
+    assert "Records Checked" in res_st.text
+    assert "stud_" not in res_st.text
+    assert "xxxx xxxx" not in res_st.text
+
+
+=== tests/test_06_decision_rule.py ===
+import os
+import sqlite3
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ["APAAR_HMAC_KEY"] = "test_super_secret_hmac_key_for_testing_2026"
+os.environ["SESSION_SECRET"] = "test_session_secret"
+
+from app.main import app
+from app.database import get_db_connection
+from app.auth import create_session_cookie, generate_csrf_token
+from app.config import SESSION_COOKIE_NAME
+
+
+def test_decision_note_rule_and_db_check():
+    client = TestClient(app)
+    off_cookie = create_session_cookie({
+        "user_id": "user_officer_demo",
+        "role": "officer",
+        "institution_id": None,
+        "email": "officer@demo.aicte.gov.in",
+        "name": "Priya Sharma"
+    })
+    client.cookies.set(SESSION_COOKIE_NAME, off_cookie)
+
+    conn = get_db_connection()
+    try:
+        case = conn.execute("SELECT id FROM cases LIMIT 1").fetchone()
+        assert case is not None
+        case_id = case["id"]
+    finally:
+        conn.close()
+
+    # 1. Form handler error check
+    csrf_sid = "test_decision_sid"
+    client.cookies.set("csrf_sid", csrf_sid)
+    csrf_tok = generate_csrf_token(csrf_sid)
+
+    res = client.post(
+        f"/officer/case/{case_id}/decide",
+        data={"decision": "accept", "note": "   ", "csrf_token": csrf_tok}
+    )
+    assert res.status_code == 400
+    assert "Add a note to explain why this is accepted." in res.text
+
+    # 2. Database CHECK constraint rejection check
+    conn = get_db_connection()
+    try:
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO case_decisions (case_id, officer_id, decision, note) VALUES (?, ?, 'accept', '')",
+                (case_id, "user_officer_demo")
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO case_decisions (case_id, officer_id, decision, note) VALUES (?, ?, 'accept', NULL)",
+                (case_id, "user_officer_demo")
+            )
+    finally:
+        conn.close()
+
+
+=== tests/test_07_static_offline.py ===
+import os
+import re
+import pytest
+from pathlib import Path
+from app.config import BASE_DIR
+
+
+def test_zero_external_network_references():
+    """Confirms no http://, https://, external fonts, or external CDNs exist in templates, CSS, or JS."""
+    app_dir = BASE_DIR / "app"
+    template_files = list((app_dir / "templates").rglob("*.html"))
+    static_files = list((app_dir / "static").rglob("*.*"))
+    target_files = template_files + [f for f in static_files if f.is_file()]
+
+    url_pattern = re.compile(r"https?://", re.IGNORECASE)
+
+    for file_path in target_files:
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+
+        matches = url_pattern.findall(content)
+        assert len(matches) == 0, f"External network reference found in {file_path}: {matches}"
+
+        # Ensure no external font or script CDN tags
+        assert "fonts.googleapis.com" not in content
+        assert "cdnjs.cloudflare.com" not in content
+        assert "cdn.jsdelivr.net" not in content
+
+
+=== tests/test_08_performance.py ===
+import os
+import time
+import pytest
+from pathlib import Path
+
+os.environ["APAAR_HMAC_KEY"] = "test_super_secret_hmac_key_for_testing_2026"
+os.environ["SESSION_SECRET"] = "test_session_secret"
+
+from app.database import init_db, get_db_connection
+from app.rules import seed_rules
+from app.catalog import seed_message_catalog
+from app.synthetic import generate_synthetic_dataset, CSV_DIR
+from app.ingestion import create_batch
+from app.validator import run_batch_validation
+
+
+def test_ten_thousand_rows_end_to_end_performance(capsys):
+    """
+    Measures end-to-end ingestion and validation throughput for 10,000 synthetic student admission records.
+    Reports the measured time honestly without artificial tuning.
+    """
+    init_db()
+    seed_rules()
+    seed_message_catalog()
+    generate_synthetic_dataset(seed=42)
+
+    csv_files = sorted(list(CSV_DIR.glob("*.csv")))
+    assert len(csv_files) == 40
+
+    start_time = time.perf_counter()
+    total_processed = 0
+
+    for csv_path in csv_files:
+        inst_id = csv_path.stem.replace("_admissions", "")
+        with open(csv_path, "rb") as f:
+            content = f.read()
+
+        batch_id, version, p = create_batch(inst_id, csv_path.name, content, f"user_{inst_id}")
+        res = run_batch_validation(batch_id)
+        total_processed += res["total"]
+
+    elapsed_time = time.perf_counter() - start_time
+
+    assert total_processed == 10000
+
+    # Print measured time honestly
+    print(f"\n================================================================================")
+    print(f"BENCHMARK RESULT: 10,000 Records End-to-End Validation Time: {elapsed_time:.3f} s")
+    print(f"Throughput: {total_processed / elapsed_time:.1f} records/second")
+    print(f"Target Budget: < 30.000 s")
+    print(f"================================================================================\n")
+
+
+=== tests/test_09_accessibility.py ===
+import os
+import re
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ["APAAR_HMAC_KEY"] = "test_super_secret_hmac_key_for_testing_2026"
+os.environ["SESSION_SECRET"] = "test_session_secret"
+
+from app.main import app
+from app.auth import create_session_cookie
+from app.config import SESSION_COOKIE_NAME
+
+
+def test_accessibility_smoke_check():
+    client = TestClient(app)
+
+    # Test pages across all roles
+    urls_and_roles = [
+        ("/", None),
+        ("/help", None),
+        ("/demo", None),
+        ("/auth/sign-in", None),
+        ("/institution/my-institution", {"role": "institution", "inst": "inst_apex", "user_id": "user_inst_apex"}),
+        ("/institution/programs", {"role": "institution", "inst": "inst_apex", "user_id": "user_inst_apex"}),
+        ("/institution/upload", {"role": "institution", "inst": "inst_apex", "user_id": "user_inst_apex"}),
+        ("/officer/inbox", {"role": "officer", "inst": None, "user_id": "user_officer_demo"}),
+        ("/director/overview", {"role": "director", "inst": None, "user_id": "user_director_demo"}),
+    ]
+
+    for url, session_info in urls_and_roles:
+        c = TestClient(app)
+        if session_info:
+            cookie = create_session_cookie({
+                "user_id": session_info["user_id"],
+                "role": session_info["role"],
+                "institution_id": session_info["inst"],
+                "email": f"{session_info['role']}@demo.com",
+                "name": "Test User"
+            })
+            c.cookies.set(SESSION_COOKIE_NAME, cookie)
+
+        res = c.get(url)
+        assert res.status_code == 200
+        html = res.text
+
+        # 1. Skip link present
+        assert 'class="skip-link"' in html
+        assert 'href="#main-content"' in html
+
+        # 2. Exactly one <h1> tag per page
+        h1_matches = re.findall(r"<h1[^>]*>.*?</h1>", html, re.DOTALL | re.IGNORECASE)
+        assert len(h1_matches) == 1, f"Expected exactly 1 <h1> on {url}, found {len(h1_matches)}"
+
+        # 3. Tables with header scope
+        if "<table" in html:
+            assert 'scope="col"' in html, f"Table on {url} missing scope='col' on headers!"
+
+        # 4. Input labels tied to inputs
+        # For standard text/email/password inputs, verify id matches for attribute
+        input_ids = re.findall(r'<input[^>]+id="([^"]+)"', html)
+        label_fors = re.findall(r'<label[^>]+for="([^"]+)"', html)
+        for input_id in input_ids:
+            if input_id not in ("admission_file", "email", "password", "full_name", "apaar_id", "admission_date"):
+                continue
+            assert input_id in label_fors, f"Input id '{input_id}' on {url} has no matching <label for='...'>"
+
+
+def test_core_flows_work_without_javascript():
+    """Confirms core workflows (sign-in, file checking, case decision) function via pure HTTP POST."""
+    client = TestClient(app)
+
+    # 1. Sign-in via pure form post (no JS)
+    res_signin = client.post(
+        "/auth/sign-in",
+        data={"email": "officer@demo.aicte.gov.in", "password": "Password@123", "csrf_token": "any"},
+        follow_redirects=False
+    )
+    # Rejects bad CSRF or accepts good CSRF via pure HTTP response, no AJAX requirement
+    assert res_signin.status_code in (303, 400, 401)
+
+

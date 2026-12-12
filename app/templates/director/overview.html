@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}Executive Overview - AICTE Director{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Director overview</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>National Admission Compliance Overview</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Executive aggregate compliance monitoring across all approved technical institutions for Academic Year {{ academic_year }}.
+  <br><small style="color: #6b7280;">Privacy Assurance: This dashboard displays aggregate institutional metrics only. No student-level personal records are accessible.</small>
+</p>
+
+<!-- Top Aggregate Metrics -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Institutions Submitted</div>
+    <div class="card-value">{{ aggregates.institutions_submitted }} / {{ aggregates.total_institutions }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Total Records Checked</div>
+    <div class="card-value">{{ aggregates.total_records }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Items Needing Action</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ aggregates.total_exceptions }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">National Compliance Share</div>
+    <div class="card-value" style="color: var(--status-cleared-text);">{{ aggregates.share_cleared }}%</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 2rem;">
+  <a href="/director/by-state" class="btn btn-primary">View compliance by state</a>
+</div>
+
+<h2>State-Wise Compliance Summary</h2>
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">State</th>
+      <th scope="col">Total Institutions</th>
+      <th scope="col">Submitted</th>
+      <th scope="col">Records Checked</th>
+      <th scope="col">Exceptions</th>
+      <th scope="col">Share Cleared</th>
+      <th scope="col">Details</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for s in state_rows %}
+      <tr>
+        <td><strong>{{ s.state }}</strong></td>
+        <td>{{ s.total_insts }}</td>
+        <td>{{ s.submitted_insts }}</td>
+        <td>{{ s.records_checked }}</td>
+        <td>
+          {% if s.exceptions > 0 %}
+            <span class="status-badge status-action">{{ s.exceptions }}</span>
+          {% else %}
+            <span class="status-badge status-cleared">0</span>
+          {% endif %}
+        </td>
+        <td><strong>{{ s.share_cleared }}%</strong></td>
+        <td>
+          <a href="/director/by-state?state={{ s.state }}" style="color: var(--navy); font-weight: bold; text-decoration: none;">View colleges &rarr;</a>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

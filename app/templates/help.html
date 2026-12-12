@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+
+{% block title %}Help and Guidelines - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <span>Help and guidelines</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<div style="max-width: 800px;">
+  <h1>Help and Guidelines</h1>
+
+  <section style="margin-bottom: 2rem;">
+    <h2>Admission CSV Template Guide</h2>
+    <p style="color: var(--text-muted); margin-bottom: 0.75rem;">
+      Institutions must submit admission records in standard comma-separated values (CSV) format. Download the official blank template below:
+    </p>
+    <p>
+      <a href="/institution/template" class="btn btn-secondary">Download Admission Template (CSV)</a>
+    </p>
+
+    <h3 style="margin-top: 1.25rem;">Required Columns</h3>
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Column Header</th>
+          <th scope="col">Description</th>
+          <th scope="col">Example / Format</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>apaar_id</code></td>
+          <td>12-character student academic identifier. Leave blank for provisional.</td>
+          <td><code>981234567890</code></td>
+        </tr>
+        <tr>
+          <td><code>full_name</code></td>
+          <td>Full legal name of the admitted student.</td>
+          <td><code>Aarav Kumar Sharma</code></td>
+        </tr>
+        <tr>
+          <td><code>birth_year</code></td>
+          <td>4-digit year of birth.</td>
+          <td><code>2006</code></td>
+        </tr>
+        <tr>
+          <td><code>program_name</code></td>
+          <td>Exact name of the AICTE approved technical program.</td>
+          <td><code>Computer Science and Engineering</code></td>
+        </tr>
+        <tr>
+          <td><code>category</code></td>
+          <td>Statutory category: General, OBC, SC, ST, EWS.</td>
+          <td><code>General</code></td>
+        </tr>
+        <tr>
+          <td><code>quota_type</code></td>
+          <td>Seat quota: general, tfw (fee waiver), ews.</td>
+          <td><code>general</code></td>
+        </tr>
+        <tr>
+          <td><code>admission_date</code></td>
+          <td>Date of official admission (YYYY-MM-DD).</td>
+          <td><code>2026-08-15</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="glossary" style="margin-bottom: 2rem;">
+    <h2>Plain Language Glossary</h2>
+    <dl style="display: grid; grid-template-columns: 200px 1fr; gap: 12px; margin-top: 1rem;">
+      <dt style="font-weight: bold; color: var(--navy);">Approved Intake</dt>
+      <dd style="color: #374151;">The maximum number of students an institution is legally authorized by AICTE to admit to a given program for the academic session.</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">APAAR ID</dt>
+      <dd style="color: #374151;">Automated Permanent Academic Account Registry. A lifelong sovereign academic identifier for students under the National Education Policy (NEP 2020).</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">Provisional Admission</dt>
+      <dd style="color: #374151;">A temporary admission record for students whose APAAR ID has not yet been generated at counseling. Held for 30 calendar days before expiry.</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">TFW (Tuition Fee Waiver)</dt>
+      <dd style="color: #374151;">A supernumerary quota reserving up to 5% of approved intake for meritorious economically disadvantaged students.</dd>
+
+      <dt style="font-weight: bold; color: var(--navy);">Exceptions</dt>
+      <dd style="color: #374151;">Admissions that breach statutory limits, duplicate enrollments across colleges, or contain unverified details requiring human officer review.</dd>
+    </dl>
+  </section>
+
+  <section id="accessibility" style="margin-bottom: 2rem;">
+    <h2>Accessibility Statement</h2>
+    <p style="color: var(--text-muted);">
+      This portal is designed to meet WCAG 2.1 AA criteria and Government of India Guidelines for Indian Government Websites (GIGW 3.0).
+      Key provisions include high contrast text, visible keyboard focus indicators, standard semantic landmarks, text size scaling, and complete usability with JavaScript disabled.
+    </p>
+  </section>
+</div>
+{% endblock %}

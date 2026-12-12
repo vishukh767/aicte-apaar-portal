@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+
+{% block title %}Validation Results - Student Admission Verification Portal{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="/">Home</a> / <a href="/institution/my-institution">My institution</a> / <span>Validation results</span>
+</nav>
+{% endblock %}
+
+{% block content %}
+<h1>Admission Validation Results</h1>
+
+<p style="color: var(--text-muted); margin-bottom: 1.5rem;">
+  Batch version <strong>{{ batch.version }}</strong> | Processed on: <strong>{{ batch.finished_at | default(batch.uploaded_at) }}</strong> | Total records in file: <strong>{{ counts.total }}</strong>
+</p>
+
+<!-- Four Plain Totals Cards -->
+<div class="summary-grid" style="margin-bottom: 2rem;">
+  <div class="summary-card">
+    <div class="card-label">Accepted Admissions</div>
+    <div class="card-value" style="color: var(--status-cleared-text);">{{ counts.accepted }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Needs Action</div>
+    <div class="card-value" style="color: var(--status-action-text);">{{ counts.needs_action }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Waiting for APAAR ID</div>
+    <div class="card-value" style="color: var(--status-waiting-text);">{{ counts.provisional }}</div>
+  </div>
+  <div class="summary-card">
+    <div class="card-label">Total Submissions</div>
+    <div class="card-value">{{ counts.total }}</div>
+  </div>
+</div>
+
+<div class="btn-group" style="margin-bottom: 2rem;">
+  <a href="/institution/download-exceptions/{{ batch.id }}" class="btn btn-primary">Download list</a>
+  <a href="/institution/upload" class="btn btn-secondary">Submit again</a>
+  <a href="/institution/my-institution" class="btn btn-secondary">Back to my institution</a>
+</div>
+
+<h2>Admissions Requiring Attention ({{ exceptions | length }})</h2>
+
+{% if exceptions | length == 0 %}
+  <div class="alert alert-success" role="alert">
+    <strong>Verification Complete:</strong> All records are verified within statutory intake limits. No exceptions need action.
+  </div>
+{% else %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Student Name</th>
+        <th scope="col">APAAR ID</th>
+        <th scope="col">Program</th>
+        <th scope="col">Admission Date</th>
+        <th scope="col">Reason</th>
+        <th scope="col">What to Do</th>
+        <th scope="col">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ex in exceptions %}
+        <tr>
+          <td><strong>{{ ex.full_name }}</strong></td>
+          <td>{{ ex.apaar_display }}</td>
+          <td>{{ ex.program_name }}</td>
+          <td>{{ ex.admission_date }}</td>
+          <td><span style="color: var(--status-action-text); font-weight: 600;">{{ ex.reason_text }}</span></td>
+          <td style="font-size: 0.875rem;">{{ ex.what_to_do }}</td>
+          <td>
+            <a href="/institution/student/{{ ex.id }}/edit" style="color: var(--navy); font-weight: bold; text-decoration: none;">Edit record</a>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endif %}
+{% endblock %}
